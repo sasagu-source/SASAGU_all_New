@@ -182,6 +182,7 @@ code{font-family:var(--font-mono,monospace);font-size:11px;background:var(--surf
 
 /* PURCHASE FORM */
 .pur-row{display:grid;grid-template-columns:1fr 80px 80px 100px 90px 30px;gap:5px;align-items:center;margin-bottom:5px}
+.pur-row{grid-template-columns:1fr 70px 80px 100px 90px 125px 30px}
 .pur-row input,.pur-row select{padding:5px 7px;border:.5px solid var(--border-strong);border-radius:5px;font-size:11px;width:100%;font-family:inherit;background:var(--surface-2,#fff);color:var(--text-primary)}
 
 /* DOC PREVIEW */
@@ -685,11 +686,14 @@ code{font-family:var(--font-mono,monospace);font-size:11px;background:var(--surf
   <div class="nav-group">
     <div class="nav-group-label">Produksi</div>
     <button class="nav-item" id="nav-bahan" onclick="goTo('bahan',this)"><i class="ti ti-package" aria-hidden="true"></i>Bahan Baku</button>
+    <button class="nav-item" id="nav-gudang" onclick="goTo('gudang',this)"><i class="ti ti-box-seam" aria-hidden="true"></i>Buka Segel &amp; Wadah</button>
+    <button class="nav-item" id="nav-penggunaan" onclick="goTo('penggunaan',this)"><i class="ti ti-table-options" aria-hidden="true"></i>Penggunaan Bahan Baku</button>
     <button class="nav-item" id="nav-resep" onclick="goTo('resep',this)"><i class="ti ti-notebook" aria-hidden="true"></i>Resep Master</button>
     <button class="nav-item" id="nav-rencana" onclick="goTo('rencana',this)"><i class="ti ti-file-invoice" aria-hidden="true"></i>Perencanaan Produksi<span class="badge-nav" id="rencana-badge" style="display:none">!</span></button>
     <button class="nav-item" id="nav-mulai" onclick="goTo('mulai',this)"><i class="ti ti-blender" aria-hidden="true"></i>Tahap 1 — Pembuatan Premix</button>
   </div>
   <div class="nav-group" style="margin-top:auto;border-top:.5px solid rgba(255,255,255,0.08);padding-top:10px">
+    <button class="nav-item" id="nav-setting" onclick="goTo('setting',this)"><i class="ti ti-settings" aria-hidden="true"></i>Setting</button>
     <button class="nav-item" onclick="openModal('modal-role')" id="role-btn"><i class="ti ti-user-circle" aria-hidden="true"></i><span id="role-label">Owner</span></button>
   </div>
 </nav>
@@ -836,7 +840,7 @@ code{font-family:var(--font-mono,monospace);font-size:11px;background:var(--surf
       <thead><tr>
         <th>Kode</th><th>Bentuk</th><th>Nama Bahan</th><th>Satuan HPP</th>
         <th style="text-align:right">Harga HPP</th><th style="text-align:right">Harga Beli Terakhir</th>
-        <th>Kemasan Beli</th><th>Status Harga</th><th></th>
+        <th>Kemasan Beli</th><th>Rak</th><th>Status Harga</th><th></th>
       </tr></thead>
       <tbody id="bahan-tbody"></tbody>
     </table>
@@ -918,6 +922,64 @@ code{font-family:var(--font-mono,monospace);font-size:11px;background:var(--surf
 </div>
 
 <!-- PERENCANAAN PRODUKSI -->
+<div class="page" id="page-penggunaan">
+  <div class="toolbar">
+    <input class="search" placeholder="Cari kode atau nama bahan…" id="pg-search" oninput="renderPenggunaan()" style="min-width:240px">
+    <label style="font-size:11px;color:var(--text-secondary);display:flex;align-items:center;gap:6px">Hitung mulai tanggal
+      <input type="date" id="pg-cutoff" onchange="simpanCutoffPenggunaan()" style="font-size:12px;padding:5px 8px;border:.5px solid var(--border);border-radius:6px"></label>
+    <button class="btn primary" onclick="bukaPdfPenggunaan()"><i class="ti ti-file-type-pdf" aria-hidden="true"></i>PDF Stok Opname</button>
+    <button class="btn" onclick="SgcGudang.cetakAudit()"><i class="ti ti-report-money" aria-hidden="true"></i>PDF Audit Keuangan</button>
+    <button class="btn" onclick="kunciPenggunaan()"><i class="ti ti-lock" aria-hidden="true"></i>Kunci</button>
+  </div>
+  <div style="font-size:11px;color:var(--text-muted);margin:-6px 0 12px;line-height:1.6">
+    <strong>Saldo awal</strong> = Stok acuan di menu Bahan Baku. <strong>Pembelian</strong> = jumlah kemasan × konversi dari menu Pembelian.
+    <strong>Pemakaian</strong> = komposisi resep × jumlah batch, <em>dibekukan</em> saat Mulai Produksi disimpan — mengubah resep sesudahnya tidak mengubah angka yang sudah tercatat. Saldo boleh minus agar sistem tetap berjalan.
+    Isi <strong>Hitung mulai tanggal</strong> bila stok acuan di Bahan Baku sudah mencakup transaksi sebelum tanggal tertentu (supaya tidak terhitung dua kali).
+  </div>
+  <div id="pg-ringkas"></div>
+  <div id="pg-alerts"></div>
+  <div class="table-wrap">
+    <table>
+      <thead id="pg-thead"></thead>
+      <tbody id="pg-tbody"></tbody>
+    </table>
+  </div>
+</div>
+
+<!-- BUKA SEGEL & WADAH -->
+<div class="page" id="page-gudang">
+  <div id="gd-banner"></div>
+  <div id="gd-isi">
+    <div class="toolbar">
+      <button class="btn primary" onclick="SgcGudang.bukaForm()"><i class="ti ti-box-seam" aria-hidden="true"></i>Buka segel &amp; pindah ke wadah</button>
+      <input class="search" placeholder="Cari kode atau nama bahan…" id="gd-search" oninput="SgcGudang.renderGudang()" style="min-width:240px">
+    </div>
+    <div style="font-size:11px;color:var(--text-muted);margin:-6px 0 12px;line-height:1.6">Pembelian masuk ke <strong>gudang (segel)</strong>. Saat kemasan dibuka dan dituang ke toples, catat di sini supaya stok pindah ke <strong>rak dapur (wadah)</strong>. Produksi hanya mengurangi stok wadah. Ambil lot yang expired-nya paling dekat lebih dulu (FEFO).</div>
+    <div id="gd-alerts"></div>
+    <div class="sec-label">Ringkasan stok per bahan</div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Kode</th><th>Nama Bahan</th><th>Satuan</th><th style="text-align:right">Gudang (segel)</th><th style="text-align:right">Rak dapur (wadah)</th><th style="text-align:right">Total</th><th>Ambil dulu (FEFO)</th><th></th></tr></thead>
+      <tbody id="gd-sum"></tbody></table></div>
+    <div class="sec-label" style="margin-top:18px">Stok gudang (segel) per lot — urut expired terdekat</div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Kode</th><th>Nama Bahan</th><th>Asal lot</th><th>Expired</th><th>Status</th><th style="text-align:right">Sisa lot</th><th>Rak gudang</th></tr></thead>
+      <tbody id="gd-lot"></tbody></table></div>
+    <div class="sec-label" style="margin-top:18px">Stok rak dapur (wadah) — dipakai produksi</div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Kode</th><th>Nama Bahan</th><th>Asal</th><th>Rak dapur</th><th>Expired</th><th>Status</th><th style="text-align:right">Sisa</th></tr></thead>
+      <tbody id="gd-wadah"></tbody></table></div>
+    <div class="sec-label" style="margin-top:18px">Riwayat buka segel</div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Waktu</th><th>Bahan</th><th style="text-align:right">Dibuka</th><th>Expired lot</th><th>Rak dapur</th><th>Expired setelah dibuka</th><th>Petugas</th><th></th></tr></thead>
+      <tbody id="gd-riwayat"></tbody></table></div>
+  </div>
+</div>
+
+<!-- SETTING (Owner) -->
+<div class="page" id="page-setting">
+  <div id="st-isi"></div>
+</div>
+
 <div class="page" id="page-rencana">
   <div class="toolbar">
     <button class="btn primary" id="btn-add-rencana" onclick="openPilihProduk()"><i class="ti ti-file-invoice" aria-hidden="true"></i>Buat rencana produksi</button>
@@ -933,6 +995,16 @@ code{font-family:var(--font-mono,monospace);font-size:11px;background:var(--surf
       </tr></thead>
       <tbody id="rencana-tbody"></tbody>
     </table>
+  </div>
+  <div class="card" id="rencana-dihapus-card" style="margin-top:14px">
+    <div class="card-head"><span style="font-weight:500;font-size:12px"><i class="ti ti-trash" aria-hidden="true"></i> Histori Perencanaan Dihapus <span id="rencana-dihapus-count" style="color:var(--text-muted)"></span></span></div>
+    <div class="card-body" style="padding:0">
+      <div style="font-size:10px;color:var(--text-muted);padding:8px 12px">Hanya catatan bahwa perencanaan pernah dibuat. Penghapusan tidak mengubah stok bahan baku.</div>
+      <div style="overflow-x:auto"><table style="width:100%;font-size:11px;border-collapse:collapse">
+        <thead><tr><th>No. Perencanaan</th><th>Produk</th><th>Jumlah</th><th>Tgl Rencana</th><th>Dihapus Pada</th><th>Alasan</th><th>Dihapus Oleh</th></tr></thead>
+        <tbody id="rencana-dihapus-tbody"></tbody>
+      </table></div>
+    </div>
   </div>
 </div>
 
@@ -1048,16 +1120,94 @@ code{font-family:var(--font-mono,monospace);font-size:11px;background:var(--surf
           <input id="mb-konversi" type="number" placeholder="25000" min="0">
         </div>
         <div class="field">
-          <label>Stok saat ini (satuan HPP)</label>
+          <label>Stok acuan awal (satuan HPP) — dasar Penggunaan Bahan Baku</label>
           <input id="mb-stok" type="number" placeholder="50000" min="0">
         </div>
       </div>
+      <div class="field-row">
+        <div class="field"><label>Rak gudang (bahan belum dibuka)</label><select id="mb-rak"></select></div>
+        <div class="field"><label>Rak dapur (wadah / toples terbuka)</label><select id="mb-rak-dapur"></select></div>
+      </div>
+      <div class="field"><label>Masa simpan setelah dibuka (hari) <span style="font-size:10px;color:var(--text-muted)">opsional</span></label><input id="mb-masa-buka" type="number" min="0" placeholder="Contoh: 30">
+        <div style="font-size:10px;color:var(--text-muted);margin-top:3px">Rak hanya bisa dipilih. Nama rak dibuat Owner di menu Setting.</div></div>
       <div class="field"><label>Keterangan / supplier biasa</label><input id="mb-ket" placeholder="Opsional"></div>
     </div>
     <div class="mfoot">
       <button class="btn" onclick="closeModal('modal-bahan')">Batal</button>
       <button class="btn primary" onclick="saveBahan()">Simpan bahan</button>
     </div>
+  </div>
+</div>
+
+<!-- MODAL: BUKA SEGEL -->
+<div class="overlay" id="modal-bukasegel">
+  <div class="modal modal-lg">
+    <div class="mhead"><h3><i class="ti ti-box-seam"></i> Buka segel &amp; pindah ke wadah</h3><button class="icn-btn" onclick="closeModal('modal-bukasegel')"><i class="ti ti-x"></i></button></div>
+    <div class="mbody">
+      <div class="field"><label>Bahan baku <span style="color:red">*</span></label>
+        <input id="bs-cari" placeholder="Ketik untuk mencari bahan…" oninput="SgcGudang.cariBahan()" style="margin-bottom:6px">
+        <select id="bs-bahan" onchange="SgcGudang.onBahan(true)"></select>
+        <div id="bs-status" style="font-size:10px;color:var(--text-muted);margin-top:4px"></div></div>
+      <div id="bs-info"></div>
+      <div class="field"><label>Lot gudang yang dibuka <span style="color:red">*</span> <span style="font-size:10px;color:var(--text-muted)">(urut expired terdekat)</span></label>
+        <select id="bs-lot" onchange="SgcGudang.setDefaultExp();SgcGudang.hitungPrev()"></select></div>
+      <div class="field-row">
+        <div class="field"><label>Jumlah kemasan yang dibuka <span style="color:red">*</span></label>
+          <input id="bs-kemasan" type="number" min="0" step="any" placeholder="Contoh: 2" oninput="SgcGudang.hitungPrev()">
+          <div id="bs-prev" style="font-size:11px;margin-top:4px"></div></div>
+        <div class="field"><label>Rak dapur tujuan <span style="color:red">*</span></label><select id="bs-rak"></select></div>
+      </div>
+      <div class="field-row">
+        <div class="field"><label>Expired setelah dibuka</label><input id="bs-exp" type="date">
+          <div style="font-size:10px;color:var(--text-muted);margin-top:3px">Otomatis: expired lot atau masa simpan setelah dibuka (di master bahan), mana yang lebih dekat.</div></div>
+        <div class="field"><label>Nama petugas <span style="color:red">*</span></label><input id="bs-oleh" placeholder="Nama petugas"></div>
+      </div>
+    </div>
+    <div class="mfoot"><button class="btn" onclick="closeModal('modal-bukasegel')">Batal</button><button class="btn success" onclick="SgcGudang.simpanBuka()"><i class="ti ti-check"></i>Simpan buka segel</button></div>
+  </div>
+</div>
+
+<!-- MODAL: GUDANG -->
+<div class="overlay" id="modal-gudang-form">
+  <div class="modal" style="max-width:460px">
+    <div class="mhead"><h3 id="gf-title">Tambah gudang</h3><button class="icn-btn" onclick="closeModal('modal-gudang-form')"><i class="ti ti-x"></i></button></div>
+    <div class="mbody">
+      <input type="hidden" id="gf-id">
+      <div class="field"><label>Nama gudang <span style="color:red">*</span></label><input id="gf-nama" placeholder="Contoh: Gudang Bahan Utama"></div>
+      <div class="field"><label>Gudang ini untuk apa? <span style="color:red">*</span></label><select id="gf-per"></select></div>
+      <div id="gf-note" class="alert-box warn" style="display:none"><i class="ti ti-lock"></i><div>Gudang ini sudah dipakai, nama dan peruntukan tidak bisa diubah.</div></div>
+    </div>
+    <div class="mfoot"><button class="btn" onclick="closeModal('modal-gudang-form')">Batal</button><button class="btn primary" onclick="SgcGudang.simpanGudangForm()">Simpan</button></div>
+  </div>
+</div>
+
+<!-- MODAL: RAK -->
+<div class="overlay" id="modal-rak-form">
+  <div class="modal" style="max-width:460px">
+    <div class="mhead"><h3 id="rf-title">Tambah rak</h3><button class="icn-btn" onclick="closeModal('modal-rak-form')"><i class="ti ti-x"></i></button></div>
+    <div class="mbody">
+      <input type="hidden" id="rf-id">
+      <div class="field"><label>Gudang <span style="color:red">*</span></label><select id="rf-gudang"></select></div>
+      <div class="field"><label>Nama rak <span style="color:red">*</span></label><input id="rf-nama" placeholder="Contoh: Rak A"></div>
+      <div class="field"><label>Jumlah level <span style="color:red">*</span> <span style="font-size:10px;color:var(--text-muted)">(level 1 = paling bawah)</span></label><input id="rf-level" type="number" min="1" max="30" value="3"></div>
+      <div id="rf-note" class="alert-box warn" style="display:none"><i class="ti ti-lock"></i><div>Rak ini sudah dipakai: gudang dan nama tidak bisa diubah, jumlah level hanya boleh ditambah.</div></div>
+    </div>
+    <div class="mfoot"><button class="btn" onclick="closeModal('modal-rak-form')">Batal</button><button class="btn primary" onclick="SgcGudang.simpanRakForm()">Simpan</button></div>
+  </div>
+</div>
+
+<!-- MODAL: AKTIFKAN MODE GUDANG & WADAH -->
+<div class="overlay" id="modal-aktifkan">
+  <div class="modal modal-lg">
+    <div class="mhead"><h3><i class="ti ti-player-play"></i> Aktifkan Mode Gudang &amp; Wadah</h3><button class="icn-btn" onclick="closeModal('modal-aktifkan')"><i class="ti ti-x"></i></button></div>
+    <div class="mbody">
+      <div class="alert-box warn" style="margin-top:0"><i class="ti ti-alert-triangle"></i><div>Tentukan stok yang ada sekarang. Secara default <strong>seluruh stok dianggap sudah ada di rak dapur (wadah)</strong> supaya produksi tidak langsung minus. Kalau sebagian masih tersegel di gudang, isi kolom <em>Di gudang (segel)</em>. Stok lama tidak punya expired.</div></div>
+      <div class="table-wrap" style="max-height:340px;overflow:auto"><table>
+        <thead><tr><th>Kode</th><th>Nama Bahan</th><th style="text-align:right">Stok sekarang</th><th>Di gudang (segel)</th><th style="text-align:right">Di rak dapur</th></tr></thead>
+        <tbody id="ak-tbody"></tbody></table></div>
+      <label style="display:flex;gap:7px;align-items:flex-start;font-size:12px;margin-top:12px;cursor:pointer"><input type="checkbox" id="ak-cb" style="margin-top:2px"><span>Saya mengerti setelah diaktifkan mode ini <strong>tidak bisa dimatikan</strong>, pembelian wajib berexpired, dan produksi mengurangi stok wadah.</span></label>
+    </div>
+    <div class="mfoot"><button class="btn" onclick="closeModal('modal-aktifkan')">Batal</button><button class="btn primary" onclick="SgcGudang.konfirmasiAktif()"><i class="ti ti-check"></i>Aktifkan sekarang</button></div>
   </div>
 </div>
 
@@ -1078,6 +1228,7 @@ code{font-family:var(--font-mono,monospace);font-size:11px;background:var(--surf
         <span style="font-size:10px;color:var(--text-muted)">Satuan kemasan</span>
         <span style="font-size:10px;color:var(--text-muted)">Total harga (Rp)</span>
         <span style="font-size:10px;color:var(--text-muted)">Hrg/sat HPP</span>
+        <span style="font-size:10px;color:var(--text-muted)" id="beli-exp-h">Expired</span>
         <span></span>
       </div>
       <div id="beli-items"></div>
@@ -1145,12 +1296,15 @@ code{font-family:var(--font-mono,monospace);font-size:11px;background:var(--surf
 
 <!-- MODAL: PILIH PRODUK UNTUK RENCANA PRODUKSI -->
 <div class="overlay" id="modal-pilih-produk">
-  <div class="modal" style="max-width:420px">
+  <div class="modal" style="max-width:480px">
     <div class="mhead"><h3>Pilih produk</h3><button class="icn-btn" onclick="closeModal('modal-pilih-produk')"><i class="ti ti-x"></i></button></div>
     <div class="mbody">
       <div class="field">
         <label>Produk yang akan diproduksi <span style="color:red">*</span></label>
-        <select id="pp-produk"></select>
+        <input id="pp-cari" placeholder="Cari nama atau kode resep…" autocomplete="off" oninput="SgcGudang.ppFilter()" onkeydown="SgcGudang.ppKey(event)">
+        <input type="hidden" id="pp-produk" value="">
+        <div id="pp-list" style="max-height:260px;overflow:auto;margin-top:6px;border:.5px solid var(--border);border-radius:8px"></div>
+        <div id="pp-terpilih" style="font-size:11px;margin-top:6px;color:var(--text-secondary)"></div>
       </div>
       <div style="font-size:11px;color:var(--text-muted)">Komposisi bahan asli & HPP resep tidak ditampilkan di sini — hanya kode bahan, bentuk, dan jumlah yang dibutuhkan untuk eksekusi.</div>
     </div>
@@ -1371,6 +1525,437 @@ var rencanaData = rencanaLoad();  // perencanaan produksi (dahulu "perintah prod
 var eksekusiData = eksekusiLoad();  // riwayat eksekusi "Mulai Produksi" — bahan untuk cetak label
 
 /* ══════════════════════════════════════════════════════════════════
+   HAPUS PERENCANAAN (khusus verifikasi password Owner + alasan wajib)
+   - Perencanaan yang dihapus DIPINDAHKAN ke histori (rencanaDihapusData,
+     koleksi cloud 'rencana_dihapus') — hanya mencatat bahwa rencana itu
+     pernah dibuat. Tidak ada pengurangan/penambahan stok bahan baku,
+     karena stok baru berubah saat Mulai Produksi (Tahap 1).
+   - Hanya rencana yang BELUM dieksekusi yang boleh dihapus.
+   ══════════════════════════════════════════════════════════════════ */
+/* ══════════════════════════════════════════════════════════════════
+   PENGGUNAAN BAHAN BAKU (dilindungi password Owner)
+   Sisa = Saldo awal (Stok acuan di Bahan Baku) + Pembelian − Pemakaian produksi.
+   - Pembelian : qtyKemasan × konversi bahan (satuan HPP), tanggal = tgl pembelian.
+   - Pemakaian : resep (snapshot rencana) × jumlah batch, dicatat per eksekusi
+                 Mulai Produksi, tanggal = tglProduksi.
+   - Hanya MEMBACA data yang ada; tidak mengubah stok master maupun transaksi.
+   - Saldo negatif boleh ditampilkan (sistem tetap berjalan).
+   ══════════════════════════════════════════════════════════════════ */
+window._penggunaanTerbuka=false;
+var _penggunaanCtx={salah:0,el:null};
+
+function sgcKonversiQty(q,from,to){
+  from=String(from||'').toLowerCase(); to=String(to||'').toLowerCase();
+  if(!from||!to||from===to) return q;
+  var m={'kg>gr':1000,'kg>g':1000,'gr>kg':0.001,'g>kg':0.001,'gr>g':1,'g>gr':1,'liter>ml':1000,'l>ml':1000,'ml>liter':0.001,'ml>l':0.001,'l>liter':1,'liter>l':1};
+  var k=from+'>'+to; return (m[k]!=null)?q*m[k]:q;
+}
+function pgFmt(n){ n=Math.round((+n||0)*100)/100; return n.toLocaleString('id-ID',{maximumFractionDigits:2}); }
+
+/* Hitung pemakaian sebuah rencana dari resep yang berlaku PADA SAAT INI (snapshot rencana),
+   dalam satuan bahan. Hasil ini yang kemudian dibekukan di data eksekusi. */
+function sgcBuatPemakaianBeku(p){
+  if(!p) return null;
+  var r=(typeof sgcGetResepRencana==='function')?sgcGetResepRencana(p):null;
+  if(!r||!Array.isArray(r.bahan)||!r.bahan.length) return null;
+  var batch=parseFloat(p.batch)||1, out=[];
+  r.bahan.forEach(function(item){
+    var b=(typeof getBahan==='function')?getBahan(item.kode):null;
+    if(!b) return;
+    var qty=sgcKonversiQty((parseFloat(item.jumlah)||0)*batch,item.sat||b.sat,b.sat);
+    if(qty) out.push({kode:item.kode,nama:b.nama,qty:qty,sat:b.sat});
+  });
+  return out.length?out:null;
+}
+/* Bekukan semua eksekusi yang belum punya catatan pemakaian. Dipanggil sebelum resep diubah/dihapus,
+   saat data cloud selesai dimuat, dan saat sheet dibuka — agar angka lama terkunci pada resep lamanya. */
+function sgcBekukanSemuaPemakaian(){
+  var berubah=[];
+  (window.eksekusiData||[]).forEach(function(e){
+    if(e.pemakaianBahan&&Array.isArray(e.pemakaianBahan.items)) return;
+    var p=(window.rencanaData||[]).find(function(x){return x.noDok===e.noDok;});
+    var items=sgcBuatPemakaianBeku(p); if(!items) return;
+    e.pemakaianBahan={dibekukanPada:new Date().toISOString(),sumber:'susulan',produk:p.produk||'',batch:parseFloat(p.batch)||1,items:items};
+    berubah.push(e);
+  });
+  if(berubah.length){
+    try{ eksekusiSave(); }catch(x){}
+    (async function(){
+      try{
+        if(typeof window._sgcRequireDbReady==='function') await window._sgcRequireDbReady();
+        berubah.forEach(function(e){ try{ eksekusiFirebaseSync(e); }catch(x){} });
+      }catch(x){ console.warn('[SASAGU] Sync pembekuan pemakaian gagal:',x); }
+    })();
+  }
+  try{ sgcHitungPenggunaanBahan({bekukan:true}); }catch(x){ console.warn('[SASAGU] Pembekuan nilai gagal:',x); }
+  return berubah.length;
+}
+
+function sgcCutoffPenggunaan(){ return window._pgCutoff||''; }
+
+function sgcHitungPenggunaanBahan(opts){
+  opts=opts||{};
+  var cutoff=sgcCutoffPenggunaan();
+  var hasil={}, tidakTerhitung=[], dirtyEks={};
+  (window.bahanData||[]).forEach(function(b){
+    hasil[b.kode]={b:b,awal:parseFloat(b.stok)||0,masuk:0,keluar:0,tx:[]};
+  });
+  /* Pembelian → penambahan */
+  (window.pembelianData||[]).forEach(function(r){
+    var h=hasil[r.kode]; if(!h) return;
+    var tgl=String(r.tgl||'').slice(0,10);
+    if(cutoff && tgl && tgl<cutoff) return;
+    var qty=(parseFloat(r.qtyKemasan)||0)*(parseFloat(h.b.konversi)||1);
+    if(!qty) return;
+    h.masuk+=qty;
+    var totBeli=parseFloat(r.totalHarga)||0; if(!(totBeli>0)&&(parseFloat(r.hppPerSat)||0)>0) totBeli=parseFloat(r.hppPerSat)*qty;
+    h.tx.push({tgl:tgl,jenis:'masuk',ref:'Pembelian'+(r.nota?' • nota '+r.nota:'')+(r.supplier?' • '+r.supplier:''),qty:qty,pid:r.id,exp:r.exp||'',total:totBeli});
+  });
+  /* Eksekusi produksi → pengurangan. Memakai angka yang DIBEKUKAN saat Mulai Produksi
+     disimpan (e.pemakaianBahan), sehingga perubahan resep sesudahnya tidak mengubah
+     stok yang sudah berkurang. Fallback ke resep hanya untuk data yang belum sempat dibekukan. */
+  (window.eksekusiData||[]).forEach(function(e){
+    var tgl=String(e.tglProduksi||'').slice(0,10);
+    if(cutoff && tgl && tgl<cutoff) return;
+    var p=(window.rencanaData||[]).find(function(x){return x.noDok===e.noDok;});
+    var beku=(e.pemakaianBahan&&Array.isArray(e.pemakaianBahan.items))?e.pemakaianBahan.items:null;
+    if(!beku){
+      beku=sgcBuatPemakaianBeku(p);
+      if(!beku){ tidakTerhitung.push(e.noDok+(p?' (resep tidak terbaca)':' (rencana tidak ditemukan)')); return; }
+    }
+    var namaProduk=(p&&p.produk)||(e.pemakaianBahan&&e.pemakaianBahan.produk)||'';
+    var batch=(p&&p.batch)||(e.pemakaianBahan&&e.pemakaianBahan.batch)||1;
+    beku.forEach(function(item){
+      var h=hasil[item.kode];
+      if(!h){ tidakTerhitung.push(e.noDok+' → bahan '+item.kode+' tidak ada di Bahan Baku'); return; }
+      var qty=sgcKonversiQty(parseFloat(item.qty)||0,item.sat||h.b.sat,h.b.sat);
+      if(!qty) return;
+      h.keluar+=qty;
+      h.tx.push({tgl:tgl,jenis:'keluar',ref:'Produksi '+e.noDok+' • '+namaProduk+' ('+batch+' × resep)',qty:qty,eid:e.noDok,eRef:e,itemRef:item,frozen:!!(e.pemakaianBahan&&beku===e.pemakaianBahan.items)});
+    });
+  });
+  Object.keys(hasil).forEach(function(k){
+    var h=hasil[k];
+    h.tx.sort(function(a,b){ return (a.tgl||'').localeCompare(b.tgl||'') || (a.jenis==='masuk'?-1:1); });
+    var saldo=h.awal; h.tx.forEach(function(t){ saldo+=(t.jenis==='masuk'?t.qty:-t.qty); t.saldo=saldo; });
+    h.sisa=h.awal+h.masuk-h.keluar;
+    /* NILAI RUPIAH — rata-rata bergerak. Saldo awal dinilai dengan harga HPP bahan.
+       Pembelian menghitung ulang rata-rata; pemakaian dinilai pada rata-rata saat itu lalu DIBEKUKAN di item eksekusi. */
+    var q=h.awal, hpp=parseFloat(h.b.harga)||0, V=(h.awal>0?h.awal*hpp:0), avg=hpp;
+    h.nilaiAwal=V; h.nilaiMasuk=0; h.nilaiKeluar=0;
+    h.tx.forEach(function(t){
+      if(t.jenis==='masuk'){
+        var nl=(t.total>0)?t.total:t.qty*avg, unit=t.qty?nl/t.qty:avg;
+        if(q>0){ V+=nl; } else { V=(q+t.qty)*unit; }
+        q+=t.qty; avg=(q>0)?(V/q):unit; h.nilaiMasuk+=nl; t.nilai=nl; t.hrg=unit;
+      } else {
+        var nk;
+        if(t.itemRef && typeof t.itemRef.nilai==='number'){ nk=t.itemRef.nilai; }
+        else {
+          nk=t.qty*avg;
+          if(opts.bekukan && t.frozen && t.itemRef){ t.itemRef.nilai=nk; t.itemRef.hargaRata=avg; dirtyEks[t.eRef.noDok]=t.eRef; }
+        }
+        V-=nk; q-=t.qty; h.nilaiKeluar+=nk; t.nilai=nk; t.hrg=t.qty?nk/t.qty:avg;
+      }
+      t.saldoNilai=V;
+    });
+    h.nilaiSisa=V; h.hargaRata=avg;
+  });
+  var dk=Object.keys(dirtyEks);
+  if(dk.length){
+    try{ eksekusiSave(); }catch(x){}
+    dk.forEach(function(k){ try{ eksekusiFirebaseSync(dirtyEks[k]); }catch(x){} });
+  }
+  return {data:hasil,tidakTerhitung:tidakTerhitung,cutoff:cutoff};
+}
+
+function bukaGerbangPenggunaan(el){
+  _penggunaanCtx={salah:0,el:el||document.getElementById('nav-penggunaan')};
+  document.getElementById('pgp-pass').value='';
+  document.getElementById('pgp-err').style.display='none';
+  openModal('modal-penggunaan-pass');
+  setTimeout(function(){var i=document.getElementById('pgp-pass');if(i)i.focus();},120);
+}
+function cekPasswordPenggunaan(){
+  var owner=(window.SGC_ACCOUNTS||SGC_ACCOUNTS||[]).find(function(a){return a.username==='owner'&&a.role==='owner';});
+  var err=document.getElementById('pgp-err');
+  if(!owner){err.textContent='Data akun Owner tidak ditemukan.';err.style.display='block';return;}
+  var pass=document.getElementById('pgp-pass').value||'';
+  if(pass!==owner.password){
+    _penggunaanCtx.salah++;
+    document.getElementById('pgp-pass').value='';
+    if(_penggunaanCtx.salah>=5){closeModal('modal-penggunaan-pass');alert('Password Owner salah 5 kali.');return;}
+    err.textContent='Password Owner salah.';err.style.display='block';
+    document.getElementById('pgp-pass').focus();
+    return;
+  }
+  document.getElementById('pgp-pass').value='';
+  closeModal('modal-penggunaan-pass');
+  window._penggunaanTerbuka=true;
+  goTo('penggunaan',_penggunaanCtx.el);
+}
+function kunciPenggunaan(){
+  window._penggunaanTerbuka=false;
+  var nav=document.getElementById('nav-dashboard');
+  goTo('dashboard',nav);
+}
+async function simpanCutoffPenggunaan(){
+  var v=(document.getElementById('pg-cutoff')||{}).value||'';
+  window._pgCutoff=v;
+  renderPenggunaan();
+  try{
+    if(typeof window._sgcRequireDbReady==='function') await window._sgcRequireDbReady();
+    var r=(typeof window._sgcSaveItem==='function')?await window._sgcSaveItem('pengaturan_penggunaan',{id:'main',cutoff:v,diubahPada:new Date().toISOString(),diubahOleh:(window._sgcCurrentAccount&&window._sgcCurrentAccount.nama)||'Owner'},'id'):{ok:false,skipped:true};
+    if(!r||r.ok!==true) alert('Tanggal acuan BELUM tersimpan ke Firebase (belum tersambung). Nilai ini hanya berlaku selama halaman terbuka — sambungkan Firebase lalu isi ulang.');
+  }catch(e){ alert('Gagal menyimpan tanggal acuan ke Firebase: '+e.message); }
+}
+
+function renderPenggunaan(){
+  var tbody=document.getElementById('pg-tbody'); if(!tbody) return;
+  try{ sgcBekukanSemuaPemakaian(); }catch(e){}
+  var hit=sgcHitungPenggunaanBahan();
+  var ci=document.getElementById('pg-cutoff'); if(ci && ci.value!==hit.cutoff) ci.value=hit.cutoff;
+  var q=(document.getElementById('pg-search').value||'').toLowerCase();
+  var rows=Object.keys(hit.data).map(function(k){return hit.data[k];}).filter(function(h){
+    return !q||String(h.b.kode).toLowerCase().includes(q)||String(h.b.nama).toLowerCase().includes(q);
+  });
+  var minus=rows.filter(function(h){return h.sisa<-0.0001;}).length;
+  var html='';
+  if(!rows.length){ html='<tr><td colspan="9"><div class="empty-state"><i class="ti ti-search"></i>Belum ada bahan baku</div></td></tr>'; }
+  rows.forEach(function(h){
+    var neg=h.sisa<-0.0001;
+    html+='<tr>'+
+      '<td><code>'+rencEsc(h.b.kode)+'</code></td>'+
+      '<td>'+rencEsc(h.b.nama)+'</td>'+
+      '<td>'+rencEsc(h.b.sat)+'</td>'+
+      '<td style="text-align:right">'+pgFmt(h.awal)+'</td>'+
+      '<td style="text-align:right;color:#1B5E20">'+(h.masuk?'+ '+pgFmt(h.masuk):'—')+'</td>'+
+      '<td style="text-align:right;color:#B71C1C">'+(h.keluar?'− '+pgFmt(h.keluar):'—')+'</td>'+
+      '<td style="text-align:right;font-weight:600;'+(neg?'color:#B71C1C':'')+'">'+pgFmt(h.sisa)+'</td>'+
+      '<td>'+(neg?'<span class="badge b-red">Minus</span>':'<span class="badge b-green">Normal</span>')+'</td>'+
+      '<td><button class="btn sm" onclick="bukaRincianPenggunaan(&quot;'+rencEsc(h.b.kode)+'&quot;)"><i class="ti ti-list-details" aria-hidden="true"></i>Rincian</button></td></tr>';
+  });
+  tbody.innerHTML=html;
+  var al='';
+  if(minus) al+='<div class="alert-box danger"><i class="ti ti-alert-triangle" aria-hidden="true"></i><div><strong>'+minus+' bahan</strong> bersaldo minus. Biasanya karena pembelian belum dicatat atau stok acuan di Bahan Baku belum diisi.</div></div>';
+  if(hit.tidakTerhitung.length) al+='<div class="alert-box danger"><i class="ti ti-info-circle" aria-hidden="true"></i><div><strong>'+hit.tidakTerhitung.length+' pemakaian tidak terhitung:</strong> '+rencEsc(hit.tidakTerhitung.slice(0,5).join('; '))+(hit.tidakTerhitung.length>5?' …':'')+'</div></div>';
+  document.getElementById('pg-alerts').innerHTML=al;
+}
+
+function bukaPdfPenggunaan(){ openModal('modal-penggunaan-pdf'); }
+
+function cetakPdfPenggunaan(){
+  var mode=(document.querySelector('input[name="pgpdf-group"]:checked')||{}).value||'nama';
+  var fisik=!!(document.getElementById('pgpdf-fisik')||{}).checked;
+  var hit=sgcHitungPenggunaanBahan();
+  var list=Object.keys(hit.data).map(function(k){return hit.data[k];}).filter(function(h){return Math.abs(h.sisa)>0.0001;});
+  if(!list.length){ alert('Tidak ada bahan baku dengan jumlah (positif/negatif) untuk dicetak.'); return; }
+  var cmpNama=function(a,b){ return String(a.b.nama||'').localeCompare(String(b.b.nama||''),'id',{sensitivity:'base'}); };
+  var cmpRak=function(a,b){ return String(a).localeCompare(String(b),'id',{numeric:true,sensitivity:'base'}); };
+  var jmlMinus=list.filter(function(h){return h.sisa<-0.0001;}).length;
+  var kolSpan=fisik?8:6, no=0;
+  function baris(h){
+    no++; var neg=h.sisa<-0.0001;
+    return '<tr><td class="c">'+no+'</td><td><code>'+rencEsc(h.b.kode)+'</code></td><td>'+rencEsc(h.b.nama)+'</td>'+
+      '<td class="c">'+rencEsc(h.b.rak||'—')+'</td><td class="c">'+rencEsc(h.b.sat)+'</td>'+
+      '<td class="r'+(neg?' neg':'')+'">'+pgFmt(h.sisa)+'</td>'+(fisik?'<td class="box"></td><td class="box"></td>':'')+'</tr>';
+  }
+  var body='';
+  if(mode==='rak'){
+    var grup={}; list.forEach(function(h){ var k=(h.b.rak||'').trim()||'\u0000'; (grup[k]=grup[k]||[]).push(h); });
+    Object.keys(grup).sort(function(a,b){ if(a==='\u0000')return 1; if(b==='\u0000')return -1; return cmpRak(a,b); }).forEach(function(k){
+      body+='<tr class="grp"><td colspan="'+kolSpan+'">'+(k==='\u0000'?'Tanpa No. Rak':'Rak '+rencEsc(k))+' — '+grup[k].length+' bahan</td></tr>';
+      grup[k].sort(cmpNama).forEach(function(h){ body+=baris(h); });
+    });
+  } else {
+    list.sort(cmpNama).forEach(function(h){ body+=baris(h); });
+  }
+  var oleh=(window._sgcCurrentAccount&&window._sgcCurrentAccount.nama)||'Owner';
+  var waktu=new Date().toLocaleString('id-ID',{day:'2-digit',month:'long',year:'numeric',hour:'2-digit',minute:'2-digit'});
+  var acuan=hit.cutoff?('Transaksi dihitung mulai '+fmtDate(hit.cutoff)):'Semua transaksi dihitung';
+  var doc='<!DOCTYPE html><html><head><meta charset="utf-8"><title>Stok Bahan Baku — '+rencEsc(waktu)+'</title><style>'+
+    'body{font-family:system-ui,Arial,sans-serif;font-size:11px;color:#1C1C1A;margin:14px}'+
+    'h1{font-size:16px;margin:0 0 2px}.sub{font-size:11px;color:#555;margin-bottom:8px;line-height:1.6}'+
+    '.ring{display:flex;gap:18px;margin:8px 0 10px;font-size:11px}.ring b{font-size:13px}'+
+    'table{width:100%;border-collapse:collapse}thead{display:table-header-group}tr{page-break-inside:avoid}'+
+    'th{background:#F0EDE8;text-align:left;padding:5px 6px;border:.5px solid #999;font-size:10px}'+
+    'td{padding:5px 6px;border:.5px solid #bbb}td.c{text-align:center}td.r{text-align:right;font-weight:600}'+
+    'td.neg{color:#C62828}td.box{width:70px}tr.grp td{background:#E8EAF6;font-weight:700;border-color:#999}'+
+    'code{font-family:monospace;font-size:10px}.foot{margin-top:10px;font-size:9px;color:#666}'+
+    '@media print{@page{size:A4;margin:1cm}}'+
+    '</style></head><body>'+
+    '<h1>Daftar Stok Bahan Baku — SASAGU</h1>'+
+    '<div class="sub">Dicetak: '+rencEsc(waktu)+' oleh '+rencEsc(oleh)+'<br>'+rencEsc(acuan)+' • Pengelompokan: '+(mode==='rak'?'per No. Rak':'abjad nama bahan')+'</div>'+
+    '<div class="ring"><div>Jumlah bahan<br><b>'+list.length+'</b></div><div>Bahan minus<br><b style="color:#C62828">'+jmlMinus+'</b></div></div>'+
+    '<table><thead><tr><th style="width:28px">No</th><th>Kode</th><th>Nama Bahan</th><th>No. Rak</th><th>Satuan</th><th style="text-align:right">Sisa</th>'+
+    (fisik?'<th>Stok fisik</th><th>Selisih</th>':'')+'</tr></thead><tbody>'+body+'</tbody></table>'+
+    '<div class="foot">Sisa = Saldo awal (stok acuan) + pembelian − pemakaian produksi. Angka merah = saldo minus.</div>'+
+    '<script>window.onload=function(){setTimeout(function(){window.print();},200);};<\/script></body></html>';
+  var win=window.open('','_blank','width=900,height=900');
+  if(!win){ alert('Popup diblokir browser. Izinkan popup untuk halaman ini lalu coba lagi.'); return; }
+  win.document.write(doc); win.document.close();
+  closeModal('modal-penggunaan-pdf');
+}
+
+function bukaRincianPenggunaan(kode){
+  var hit=sgcHitungPenggunaanBahan(); var h=hit.data[kode]; if(!h) return;
+  document.getElementById('pgd-title').textContent='Rincian — '+h.b.kode+' • '+h.b.nama+' ('+h.b.sat+')';
+  var html='<table style="width:100%;font-size:11px;border-collapse:collapse"><thead><tr>'+
+    '<th style="text-align:left;padding:5px 8px">Tanggal</th><th style="text-align:left;padding:5px 8px">Keterangan</th>'+
+    '<th style="text-align:right;padding:5px 8px">Masuk</th><th style="text-align:right;padding:5px 8px">Keluar</th><th style="text-align:right;padding:5px 8px">Saldo</th></tr></thead><tbody>'+
+    '<tr style="background:var(--surface-1)"><td style="padding:5px 8px">—</td><td style="padding:5px 8px">Saldo awal (Stok acuan Bahan Baku)</td><td></td><td></td><td style="text-align:right;padding:5px 8px;font-weight:600">'+pgFmt(h.awal)+'</td></tr>';
+  h.tx.forEach(function(t){
+    html+='<tr><td style="padding:5px 8px;border-top:.5px solid var(--border)">'+rencEsc(t.tgl?fmtDate(t.tgl):'—')+'</td>'+
+      '<td style="padding:5px 8px;border-top:.5px solid var(--border)">'+rencEsc(t.ref)+'</td>'+
+      '<td style="text-align:right;padding:5px 8px;border-top:.5px solid var(--border);color:#1B5E20">'+(t.jenis==='masuk'?pgFmt(t.qty):'')+'</td>'+
+      '<td style="text-align:right;padding:5px 8px;border-top:.5px solid var(--border);color:#B71C1C">'+(t.jenis==='keluar'?pgFmt(t.qty):'')+'</td>'+
+      '<td style="text-align:right;padding:5px 8px;border-top:.5px solid var(--border);font-weight:600;'+(t.saldo<-0.0001?'color:#B71C1C':'')+'">'+pgFmt(t.saldo)+'</td></tr>';
+  });
+  if(!h.tx.length) html+='<tr><td colspan="5" style="padding:12px;text-align:center;color:var(--text-muted)">Belum ada pembelian atau pemakaian.</td></tr>';
+  html+='</tbody></table>';
+  document.getElementById('pgd-body').innerHTML=html;
+  openModal('modal-penggunaan-detail');
+}
+
+var RENCANA_DIHAPUS_LS='sgc_rencana_dihapus_v1';
+function rencanaDihapusLoad(){ try{ var r=localStorage.getItem(RENCANA_DIHAPUS_LS); return r?JSON.parse(r):[]; }catch(e){ return []; } }
+function rencanaDihapusSave(){ try{ localStorage.setItem(RENCANA_DIHAPUS_LS, JSON.stringify(window.rencanaDihapusData||[])); return true; }catch(e){ return false; } }
+var rencanaDihapusData = rencanaDihapusLoad();
+window.rencanaDihapusData = rencanaDihapusData;
+
+var RENCANA_ALASAN_HAPUS = {
+  salahInput:'Salah input',
+  stokAda:'Stok masih ada',
+  bahanTidakAda:'Bahan baku tidak tersedia',
+  lainnya:'Lainnya'
+};
+var _hapusRencanaCtx = { noDok:'', salah:0 };
+
+function rencEsc(v){ return String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
+
+function rencanaBisaDihapus(p){
+  if(!p) return false;
+  if(p.status==='selesai') return false;
+  var no=String(p.noDok||'').trim();
+  var sudahEksekusi=(window.eksekusiData||[]).some(function(e){return String(e.noDok||'').trim()===no;});
+  return !sudahEksekusi;
+}
+
+function bukaHapusRencana(noDok){
+  var p=(window.rencanaData||[]).find(function(r){return r.noDok===noDok;});
+  if(!p){alert('Perencanaan tidak ditemukan.');return;}
+  if(!rencanaBisaDihapus(p)){alert('Perencanaan '+noDok+' sudah dieksekusi di Mulai Produksi, jadi tidak bisa dihapus.');return;}
+  _hapusRencanaCtx={noDok:noDok,salah:0};
+  document.getElementById('hr-info').innerHTML='<code style="font-size:11px">'+rencEsc(p.noDok)+'</code> — '+rencEsc(p.produk)+' ('+rencEsc(p.batch)+' × resep)';
+  document.getElementById('hr-info2').innerHTML=document.getElementById('hr-info').innerHTML;
+  document.getElementById('hr-pass').value='';
+  document.getElementById('hr-pass-err').style.display='none';
+  document.getElementById('hr-lainnya').value='';
+  document.querySelectorAll('input[name="hr-alasan"]').forEach(function(r){r.checked=false;});
+  document.getElementById('hr-lainnya-wrap').style.display='none';
+  document.getElementById('hr-step1').style.display='block';
+  document.getElementById('hr-step2').style.display='none';
+  document.getElementById('hr-foot1').style.display='flex';
+  document.getElementById('hr-foot2').style.display='none';
+  openModal('modal-hapus-rencana');
+  setTimeout(function(){var i=document.getElementById('hr-pass');if(i)i.focus();},120);
+}
+
+function hapusRencanaCekPassword(){
+  var owner=(window.SGC_ACCOUNTS||SGC_ACCOUNTS||[]).find(function(a){return a.username==='owner'&&a.role==='owner';});
+  var err=document.getElementById('hr-pass-err');
+  if(!owner){err.textContent='Data akun Owner tidak ditemukan. Penghapusan dibatalkan.';err.style.display='block';return;}
+  var pass=document.getElementById('hr-pass').value||'';
+  if(pass!==owner.password){
+    _hapusRencanaCtx.salah++;
+    document.getElementById('hr-pass').value='';
+    if(_hapusRencanaCtx.salah>=5){closeModal('modal-hapus-rencana');alert('Password Owner salah 5 kali. Penghapusan dibatalkan.');return;}
+    err.textContent='Password Owner salah. Perencanaan belum dihapus.';err.style.display='block';
+    document.getElementById('hr-pass').focus();
+    return;
+  }
+  document.getElementById('hr-pass').value='';
+  document.getElementById('hr-step1').style.display='none';
+  document.getElementById('hr-step2').style.display='block';
+  document.getElementById('hr-foot1').style.display='none';
+  document.getElementById('hr-foot2').style.display='flex';
+}
+
+function hapusRencanaAlasanChange(){
+  var v=(document.querySelector('input[name="hr-alasan"]:checked')||{}).value||'';
+  var w=document.getElementById('hr-lainnya-wrap');
+  w.style.display=(v==='lainnya')?'block':'none';
+  if(v==='lainnya'){var t=document.getElementById('hr-lainnya');if(t)t.focus();}
+}
+
+async function hapusRencanaSubmit(){
+  var noDok=_hapusRencanaCtx.noDok;
+  var idx=(window.rencanaData||[]).findIndex(function(r){return r.noDok===noDok;});
+  if(idx<0){closeModal('modal-hapus-rencana');alert('Perencanaan tidak ditemukan.');return;}
+  var p=window.rencanaData[idx];
+  if(!rencanaBisaDihapus(p)){closeModal('modal-hapus-rencana');alert('Perencanaan ini sudah dieksekusi, tidak bisa dihapus.');return;}
+  var kode=(document.querySelector('input[name="hr-alasan"]:checked')||{}).value||'';
+  if(!kode){alert('Pilih alasan penghapusan terlebih dahulu.');return;}
+  var detail=(document.getElementById('hr-lainnya').value||'').trim();
+  if(kode==='lainnya' && detail.length<3){alert('Untuk alasan "Lainnya", tuliskan alasannya (minimal 3 karakter).');return;}
+  var alasanTeks=(kode==='lainnya')?('Lainnya: '+detail):RENCANA_ALASAN_HAPUS[kode];
+  var rec={
+    noDok:p.noDok, sku:p.sku, produk:p.produk, jenis:p.jenis, batch:p.batch,
+    tglRencana:p.tglRencana, dibuatPada:p.dibuatPada||'', kepala:p.kepala, alasanProduksi:p.alasan||'',
+    batasWaktu:p.batasWaktu, hpp:p.hpp,
+    dihapusPada:new Date().toISOString(),
+    alasanKode:kode, alasanHapus:alasanTeks,
+    dihapusOleh:(window._sgcCurrentAccount&&window._sgcCurrentAccount.nama)||'Owner',
+    diverifikasiOwner:true
+  };
+  /* 1) catat histori dulu; kalau gagal simpan, batalkan (rencana tidak hilang tanpa jejak) */
+  window.rencanaDihapusData.push(rec);
+  if(!rencanaDihapusSave()){
+    window.rencanaDihapusData.pop();
+    alert('Gagal menyimpan histori penghapusan (penyimpanan perangkat penuh/terblokir). Perencanaan TIDAK dihapus.');
+    return;
+  }
+  /* 2) keluarkan dari daftar perencanaan aktif */
+  window.rencanaData.splice(idx,1);
+  rencanaSave();
+  closeModal('modal-hapus-rencana');
+  renderRencana();
+  try{ renderDash(); }catch(e){}
+  try{ if(typeof refreshMpAntrianHistori==='function') refreshMpAntrianHistori(); }catch(e){}
+  /* 3) cloud: simpan histori, lalu hapus dokumen rencana aktif (supaya tidak "hidup lagi" saat sync) */
+  try{
+    if(typeof window._sgcRequireDbReady==='function') await window._sgcRequireDbReady();
+    if(typeof window._sgcSaveItem==='function'){
+      var r1=await window._sgcSaveItem('rencana_dihapus',rec,'noDok');
+      if(r1&&r1.ok===false&&!r1.skipped) console.warn('[SASAGU] Histori rencana dihapus gagal sync:',r1.error);
+      if(r1&&r1.ok){
+        var r2=await window._sgcDeleteItem('rencana',noDok);
+        if(r2&&r2.ok===false&&!r2.skipped) console.warn('[SASAGU] Gagal hapus rencana di cloud:',r2.error);
+      }
+    }
+  }catch(e){ console.warn('[SASAGU] Sync penghapusan rencana gagal:',e); }
+  alert('Perencanaan '+noDok+' dihapus dan tercatat di Histori Perencanaan Dihapus. Stok bahan baku tidak berubah.');
+}
+
+function renderRencanaDihapus(){
+  var body=document.getElementById('rencana-dihapus-tbody'); if(!body) return;
+  var rows=(window.rencanaDihapusData||[]).slice().sort(function(a,b){return (Date.parse(b.dihapusPada)||0)-(Date.parse(a.dihapusPada)||0);});
+  var cnt=document.getElementById('rencana-dihapus-count'); if(cnt) cnt.textContent=rows.length?('('+rows.length+')'):'';
+  if(!rows.length){body.innerHTML='<tr><td colspan="7"><div class="empty-state" style="padding:14px"><i class="ti ti-trash-off"></i>Belum ada perencanaan yang dihapus</div></td></tr>';return;}
+  body.innerHTML=rows.map(function(r){
+    var t=r.dihapusPada?new Date(r.dihapusPada).toLocaleString('id-ID',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}):'—';
+    return '<tr>'+
+      '<td><code style="font-size:11px">'+rencEsc(r.noDok)+'</code></td>'+
+      '<td>'+rencEsc(r.produk)+'</td>'+
+      '<td>'+rencEsc(r.batch)+' × resep</td>'+
+      '<td>'+rencEsc(fmtDate(r.tglRencana))+'</td>'+
+      '<td>'+rencEsc(t)+'</td>'+
+      '<td>'+rencEsc(r.alasanHapus)+'</td>'+
+      '<td>'+rencEsc(r.dihapusOleh||'—')+'</td></tr>';
+  }).join('');
+}
+
+/* ══════════════════════════════════════════════════════════════════
    _dbReady — flag global supaya kode BARU (antrian/histori Tahap 1-3,
    dst) tidak pernah menulis ke Firestore SEBELUM load awal dari cloud
    selesai (di-await), sesuai aturan "single source of truth".
@@ -1433,8 +2018,13 @@ function genDocNo(sku,date){
   var d=date||today();
   var parts=d.split('-');
   var dd=parts[2]+parts[1]+(parts[0].slice(2));
-  var count=rencanaData.filter(function(p){return p.sku===sku&&p.tglRencana===date}).length+1;
-  return dd+'.'+sku+'-'+String(count).padStart(3,'0');
+  var count=rencanaData.filter(function(p){return p.sku===sku&&p.tglRencana===date}).length+
+            (window.rencanaDihapusData||[]).filter(function(p){return p.sku===sku&&p.tglRencana===date}).length+1;
+  /* pastikan nomor tidak bentrok dengan rencana aktif maupun yang sudah dihapus */
+  var kode;
+  do{ kode=dd+'.'+sku+'-'+String(count).padStart(3,'0'); count++; }
+  while(rencanaData.some(function(p){return p.noDok===kode})||(window.rencanaDihapusData||[]).some(function(p){return p.noDok===kode}));
+  return kode;
 }
 
 /* ── Code 39 barcode — benar-benar scannable ──────────────────────────
@@ -1502,6 +2092,9 @@ function genBarcode(text){
 
 /* ───────────── NAVIGATION ───────────── */
 function goTo(id,el){
+  /* Penggunaan Bahan Baku: data dilindungi password Owner. Terkunci lagi setiap pindah menu. */
+  if(id==='penggunaan' && !window._penggunaanTerbuka){ bukaGerbangPenggunaan(el); return; }
+  if(id!=='penggunaan') window._penggunaanTerbuka=false;
   if(id==='resep'&&currentRole!=='owner'){
     alert('Resep Master hanya dapat diakses oleh Owner.');
     return;
@@ -1510,13 +2103,14 @@ function goTo(id,el){
   document.querySelectorAll('.nav-item').forEach(function(n){n.classList.remove('active')});
   document.getElementById('page-'+id).classList.add('active');
   if(el)el.classList.add('active');
-  var titles={dashboard:'Dashboard',pembelian:'Pembelian Bahan Baku',bahan:'Master Bahan Baku',resep:'Resep Master',rencana:'Perencanaan Produksi',mulai:'Tahap 1 — Pembuatan Premix'};
-  var subs={dashboard:'Ringkasan & alert produksi',pembelian:'Catat pembelian dan pantau perubahan harga',bahan:'Kelola kode, harga HPP, dan konversi satuan',resep:'Resep asli & tutorial — khusus Owner',rencana:'Dibuat oleh Kepala Produksi/Owner — tanpa nama bahan & HPP',mulai:'Eksekusi pembuatan premix sesuai instruksi resep master'};
+  var titles={dashboard:'Dashboard',pembelian:'Pembelian Bahan Baku',bahan:'Master Bahan Baku',penggunaan:'Penggunaan Bahan Baku',resep:'Resep Master',rencana:'Perencanaan Produksi',mulai:'Tahap 1 — Pembuatan Premix'};
+  var subs={dashboard:'Ringkasan & alert produksi',penggunaan:'Saldo awal + pembelian − pemakaian produksi = sisa (khusus Owner)',pembelian:'Catat pembelian dan pantau perubahan harga',bahan:'Kelola kode, harga HPP, dan konversi satuan',resep:'Resep asli & tutorial — khusus Owner',rencana:'Dibuat oleh Kepala Produksi/Owner — tanpa nama bahan & HPP',mulai:'Eksekusi pembuatan premix sesuai instruksi resep master'};
   document.getElementById('page-title').textContent=titles[id]||id;
   document.getElementById('page-sub').textContent=subs[id]||'';
   if(id==='dashboard'){renderDash();SgcEfficiency.init();SgcProcessControl.init();}
   if(id==='pembelian')renderBeli();
   if(id==='bahan')renderBahan();
+  if(id==='penggunaan')renderPenggunaan();
   if(id==='resep')renderResep();
   if(id==='rencana')renderRencana();
   if(id==='mulai'){document.getElementById('mp-detail').innerHTML='';document.getElementById('mp-saran').innerHTML='';refreshMpAntrianHistori();}
@@ -1578,7 +2172,7 @@ function renderDash(){
   var ac='';
   if(alertHarga.length===0){ac='<div class="alert-box ok"><i class="ti ti-check"></i><div>Semua harga HPP bahan baku sudah sesuai dengan harga beli terakhir.</div></div>';}
   else{alertHarga.forEach(function(a){ac+='<div class="alert-box danger"><i class="ti ti-alert-triangle"></i><div><strong>'+a.nama+'</strong> — Harga HPP <strong>'+fmt(a.hpp)+'</strong>/'+a.sat+' tapi harga beli terakhir <strong>'+fmt(a.beli)+'</strong>/'+a.sat+'. Selisih <strong>'+fmt(a.beli-a.hpp)+'</strong>. Update segera agar tidak boncos.</div></div>';});}
-  document.getElementById('dash-alerts').innerHTML=ac;
+  document.getElementById('dash-alerts').innerHTML=ac+((window.SgcGudang&&SgcGudang.alertDashboardHtml)?SgcGudang.alertDashboardHtml():'');
 
   var rac='';
   if(terlambat>0){rac+='<div class="alert-box danger"><i class="ti ti-clock-exclamation" aria-hidden="true"></i><div><strong>'+terlambat+' rencana produksi</strong> sudah lewat batas waktu dan belum dieksekusi. Segera proses lewat menu <strong>Mulai Produksi</strong>.</div></div>';}
@@ -1670,6 +2264,7 @@ function editBahan(idx){
   document.getElementById('mb-kemasan').value=b.kemasan||'';
   document.getElementById('mb-konversi').value=b.konversi||'';
   document.getElementById('mb-stok').value=b.stok||'';
+  document.getElementById('mb-rak').value=b.rak||'';
   document.getElementById('mb-ket').value=b.ket||'';
   document.getElementById('mb-title').textContent='Edit bahan baku';
   openModal('modal-bahan');
@@ -1687,6 +2282,7 @@ function saveBahan(){
     kemasan:document.getElementById('mb-kemasan').value,
     konversi:parseFloat(document.getElementById('mb-konversi').value)||0,
     stok:parseFloat(document.getElementById('mb-stok').value)||0,
+    rak:(document.getElementById('mb-rak').value||'').trim(),
     ket:document.getElementById('mb-ket').value,
     hargaBeliTerakhir:idx>=0?bahanData[idx].hargaBeliTerakhir:null
   };
@@ -1710,7 +2306,7 @@ function delBahan(idx){
 }
 
 function clearBahanForm(){
-  ['mb-nama','mb-harga','mb-kemasan','mb-konversi','mb-stok','mb-ket'].forEach(function(id){document.getElementById(id).value='';});
+  ['mb-nama','mb-harga','mb-kemasan','mb-konversi','mb-stok','mb-rak','mb-ket'].forEach(function(id){document.getElementById(id).value='';});
   document.getElementById('mb-idx').value='-1';
   document.getElementById('mb-kode').value='';
   document.getElementById('mb-title').textContent='Tambah bahan baku';
@@ -2358,6 +2954,7 @@ function buatResepBaru(){
 }
 
 function saveResep(){
+  try{ sgcBekukanSemuaPemakaian(); }catch(e){}
   var nama=document.getElementById('mr-nama').value.trim();
   var sku=document.getElementById('mr-sku').value.trim().toUpperCase();
   var idx=parseInt(document.getElementById('mr-idx').value);
@@ -2439,6 +3036,7 @@ function editResep(idx){
 }
 
 function delResep(idx){
+  try{ sgcBekukanSemuaPemakaian(); }catch(e){}
   if(currentRole!=='owner'){alert('Hanya owner yang dapat menghapus resep.');return;}
   var activeResep=window.resepData||resepData;
   var r=activeResep[idx];if(!r)return;
@@ -2706,9 +3304,11 @@ function renderRencana(){
       '<td><div style="display:flex;gap:4px;flex-wrap:wrap">'+
       '<button class="btn sm" onclick="cetakUlangRencana('+idx+')"><i class="ti ti-printer" aria-hidden="true"></i></button>'+
       (p.status!=='selesai'?'<button class="btn sm primary" onclick="goMulaiDenganNoDok(&quot;'+p.noDok+'&quot;)"><i class="ti ti-scan" aria-hidden="true"></i>Mulai produksi</button>':'<button class="btn sm" onclick="cetakUlangLabel(&quot;'+p.noDok+'&quot;)"><i class="ti ti-tag" aria-hidden="true"></i>Cetak label</button>')+
+      (rencanaBisaDihapus(p)?'<button class="btn sm danger" onclick="bukaHapusRencana(&quot;'+p.noDok+'&quot;)" title="Hapus perencanaan (perlu password Owner)"><i class="ti ti-trash" aria-hidden="true"></i>Hapus</button>':'')+
       '</div></td></tr>';
   });
   document.getElementById('rencana-tbody').innerHTML=html;
+  renderRencanaDihapus();
 
   var terlambat=rencanaData.filter(function(p){return p.status!=='selesai'&&p.batasWaktu&&p.batasWaktu<today()});
   document.getElementById('rencana-alerts').innerHTML=terlambat.length?
@@ -3360,6 +3960,11 @@ function simpanEksekusi(){
   }else{
     eksekusiData.push(eks);
   }
+  /* Bekukan pemakaian bahan baku pada saat produksi dimulai. Tidak ditimpa bila sudah ada. */
+  if(!(eks.pemakaianBahan&&Array.isArray(eks.pemakaianBahan.items))){
+    var _itemsBeku=sgcBuatPemakaianBeku(p);
+    if(_itemsBeku) eks.pemakaianBahan={dibekukanPada:new Date().toISOString(),sumber:'saat-produksi',produk:p.produk||'',batch:parseFloat(p.batch)||1,items:_itemsBeku};
+  }
   eksekusiSave();
   eksekusiFirebaseSync(eks);
   p.status='selesai';
@@ -3525,28 +4130,28 @@ var SGC_ACCOUNTS = [
     password: 'owner@sasagu2025',
     role: 'owner',
     nama: 'Owner',
-    aksesNav: ['dashboard','pekerjaan','pembelian','bahan','resep','rencana','mulai','t2','t3','t4','t5','t6','t6-audit']
+    aksesNav: ['dashboard','pekerjaan','pembelian','bahan','penggunaan','resep','rencana','mulai','t2','t3','t4','t5','t6','t6-audit','gudang','setting']
   },
   {
     username: 'produksi_mgr',
     password: 'prodmgr@sasagu',
     role: 'kepala',
     nama: 'Production Manager',
-    aksesNav: ['dashboard','pekerjaan','rencana','resep','mulai','t2','t3']
+    aksesNav: ['dashboard','pekerjaan','rencana','resep','mulai','t2','t3','gudang']
   },
   {
     username: 'inventory',
     password: 'invent@sasagu',
     role: 'staff',
     nama: 'Inventory / Procurement',
-    aksesNav: ['dashboard','pekerjaan','pembelian','bahan','t6']
+    aksesNav: ['dashboard','pekerjaan','pembelian','bahan','t6','gudang']
   },
   {
     username: 'operator',
     password: 'operator@sasagu',
     role: 'staff',
     nama: 'Operator Produksi',
-    aksesNav: ['dashboard','pekerjaan','mulai','t2','t3']
+    aksesNav: ['dashboard','pekerjaan','mulai','t2','t3','gudang']
   },
   {
     username: 'qc_packing',
@@ -3655,9 +4260,11 @@ function doLogin(){
     dashboard: 'nav-dashboard',
     pembelian: 'nav-pembelian',
     bahan:     'nav-bahan',
+    penggunaan:'nav-penggunaan',
     resep:     'nav-resep',
     rencana:   'nav-rencana',
-    mulai:     'nav-mulai'
+    mulai:     'nav-mulai',
+    gudang:    'nav-gudang'
   };
   Object.keys(navMap).forEach(function(page){
     var navEl = document.getElementById(navMap[page]);
@@ -5782,10 +6389,27 @@ window.sgcGetMasaSimpanPenyimpanan=function(item,jenis){
 };
 window.sgcGetTitikMulaiExpired=function(item){
   if(!item) return {iso:'',label:''};
-  if(item.sumber==='langsung' || item.waktuPremixSelesai){
-    return {iso:item.waktuPremixSelesai||'',label:'selesai Tahap 1 — Premix'};
-  }
-  return {iso:item.waktuPanggangSelesai||'',label:'selesai Tahap 3 — Panggang'};
+  var langsung=(item.sumber==='langsung' || !!item.waktuPremixSelesai);
+  /* 1) Tanggal yang sudah tersimpan di data batch Tahap 4 (alur normal). */
+  var iso=langsung?(item.waktuPremixSelesai||''):(item.waktuPanggangSelesai||'');
+  var label=langsung?'selesai Tahap 1 — Premix':'selesai Tahap 3 — Panggang';
+  if(iso) return {iso:iso,label:label};
+  /* 2) FALLBACK: batch dibuat sebelum waktu selesai tercatat — telusuri riwayat
+        berdasarkan Kode Batch / Nomor Induk. Hanya membaca, tidak mengubah data sumber. */
+  try{
+    var kode=String(item.batchKode||'').trim().toUpperCase();
+    var no=String(item.nomorInduk||'').trim();
+    if(!langsung){
+      var bl=(window.SgcT2&&window.SgcT2.batchList)||[];
+      var b=bl.find(function(x){return kode&&String(x.batchKode||'').trim().toUpperCase()===kode;});
+      if(b&&b.waktuSelesaiPanggang) return {iso:b.waktuSelesaiPanggang,label:'selesai Tahap 3 — Panggang (dari riwayat batch)'};
+    }
+    var ek=(window.eksekusiData||[]).find(function(e){return no&&String(e.noDok||'').trim()===no;});
+    if(ek&&ek.tglProduksi&&(langsung||item.sumber!=='panggang')) return {iso:ek.tglProduksi,label:'selesai Tahap 1 — Premix (dari riwayat produksi)'};
+  }catch(e){ /* jangan ganggu Tahap 4 jika riwayat tidak terbaca */ }
+  /* 3) Diisi manual oleh staf/owner di form simpan Tahap 4. */
+  if(item.waktuMulaiManual) return {iso:item.waktuMulaiManual,label:'diisi manual (waktu selesai tidak tercatat di riwayat)',manual:true};
+  return {iso:'',label:label};
 };
 window.sgcCalcExpiredPenyimpanan=function(item,jenis,fromISO){
   var days=window.sgcGetMasaSimpanPenyimpanan(item,jenis);
@@ -5805,12 +6429,13 @@ window.SgcT4.bukaModalSimpan = function(id){
   document.getElementById('t4m-info').innerHTML=
     '<div class="doc-row"><span>Kode Batch</span><strong><code>'+it.batchKode+'</code></strong></div>'+
     '<div class="doc-row"><span>Nama Produk</span><strong>'+it.namaProduk+'</strong></div>'+
-    '<div class="doc-row"><span>Jumlah Sebelum Dikemas</span><strong>'+Number(it.jumlahSiapKemas).toLocaleString('id-ID')+' '+it.satuan+'</strong></div>'+    '<div class="doc-row"><span>Mulai Hitung Expired</span><strong>'+(it.waktuPremixSelesai?'Selesai Tahap 1 — Premix':it.waktuPanggangSelesai?'Selesai Tahap 3 — Panggang':'Belum tercatat')+'</strong></div>';
+    '<div class="doc-row"><span>Jumlah Sebelum Dikemas</span><strong>'+Number(it.jumlahSiapKemas).toLocaleString('id-ID')+' '+it.satuan+'</strong></div>'+    '<div class="doc-row"><span>Mulai Hitung Expired</span><strong>'+(function(){var t=window.sgcGetTitikMulaiExpired(it);return t.iso?t.label:'Belum tercatat';})()+'</strong></div>';
   document.getElementById('t4m-jenis').value = it.jenisPenyimpanan||'';
-  document.getElementById('t4m-rak').value = it.rakLokasi||'';
+  if(window.SgcGudang) SgcGudang.isiSelect('t4m-rak','pra_kemas',it.rakLokasi||'',true); else document.getElementById('t4m-rak').value = it.rakLokasi||'';
   document.getElementById('t4m-penyimpan').value = it.namaPenyimpan||'';
   SgcT4._sopSku = it.sku;
   SgcT4._simpanItem = it;
+  var mi=document.getElementById('t4m-manual-mulai'); if(mi) mi.value=it.waktuMulaiManual||'';
   window.SgcT4.onJenisChange(true);
   window.SgcT4.updateExpiredPenyimpananPreview();
   openModal('modal-t4-simpan');
@@ -5849,15 +6474,23 @@ window.SgcT4.updateExpiredPenyimpananPreview=function(){
   var titik=window.sgcGetTitikMulaiExpired(item);
   var exp=window.sgcCalcExpiredPenyimpanan(item,jenis,titik.iso);
   el.value=exp?t4TsLabel(exp):'';
+  var wrap=document.getElementById('t4m-manual-wrap');
+  if(wrap){ wrap.style.display=(!titik.iso || titik.manual)?'block':'none'; }
   if(hint){
     if(!jenis) hint.textContent='Pilih jenis penyimpanan untuk menghitung tanggal expired.';
     else if(!resep) hint.textContent='Resep Master tidak ditemukan untuk batch ini (SKU: '+(item.sku||'kosong')+'). Periksa SKU pada rencana produksi.';
     else if(!days) hint.textContent='Masa simpan '+(T4_JENIS_LABEL[jenis]||jenis)+' pada resep '+(resep.nama||resep.sku)+' belum diisi. Buka Master Resep → Tutorial → Simpan.';
-    else if(!titik.iso) hint.textContent='Masa simpan '+days+' hari sudah terbaca, tetapi tanggal selesai produksi belum tercatat sehingga expired belum bisa dihitung.';
+    else if(!titik.iso) hint.textContent='Masa simpan '+days+' hari sudah terbaca dari Resep Master (tidak perlu diatur ulang). Yang belum ada: waktu '+(titik.label||'selesai produksi')+' untuk batch '+(item.batchKode||'ini')+' (Nomor Induk '+(item.nomorInduk||'—')+') — isi kolom "Waktu selesai produksi (isi manual)" di bawah.';
     else hint.textContent='Otomatis '+days+' hari sejak '+(titik.label||'titik produksi')+'.';
   }
 };
 
+window.SgcT4.onManualMulai=function(){
+  var item=SgcT4._simpanItem; if(!item) return;
+  var v=(document.getElementById('t4m-manual-mulai')||{}).value||'';
+  item.waktuMulaiManual=v;
+  window.SgcT4.updateExpiredPenyimpananPreview();
+};
 window.SgcT4.submitSimpan = function(){
   var id=document.getElementById('t4m-id').value;
   var jenis=(document.getElementById('t4m-jenis').value||'');
@@ -5866,6 +6499,9 @@ window.SgcT4.submitSimpan = function(){
   if(!penyimpan){alert('Nama yang menyimpan wajib diisi.');return;}
   var it=S4.stokSimpan.find(function(x){return x.id===id;});
   if(!it) return;
+  var mEl=document.getElementById('t4m-manual-mulai');
+  if(mEl && mEl.value) it.waktuMulaiManual=mEl.value;
+  if(jenis && !window.sgcGetTitikMulaiExpired(it).iso){alert('Waktu selesai produksi belum ada. Isi kolom \"Waktu selesai produksi (isi manual)\" terlebih dahulu.');return;}
   it.jenisPenyimpanan=jenis;
   it.rakLokasi=rak;
   it.namaPenyimpan=penyimpan;
@@ -6016,6 +6652,7 @@ if(document.readyState==='loading'){
           <option value="freezer">Freezer</option>
         </select>
         <div class="field" style="margin-top:8px"><label>Expired Penyimpanan (otomatis)</label><input id="t4m-expired-preview" type="text" readonly style="background:var(--surface-1);font-weight:600"><div id="t4m-expired-hint" style="font-size:9px;color:var(--text-muted);margin-top:3px"></div></div>
+        <div class="field" id="t4m-manual-wrap" style="margin-top:8px;display:none"><label>Waktu selesai produksi (isi manual) <span style="color:red">*</span></label><input id="t4m-manual-mulai" type="datetime-local" oninput="window.SgcT4.onManualMulai()"><div style="font-size:9px;color:var(--text-muted);margin-top:3px">Muncul hanya jika waktu selesai tidak ditemukan di riwayat. Expired dihitung dari waktu ini + masa simpan Resep Master.</div></div>
       </div>
       <div id="t4m-sop-box" style="display:none;margin:-2px 0 12px;padding:10px 12px;background:#FFF3E0;border:.5px solid #FFCC80;border-radius:7px;font-size:11px;color:#7A3E00">
         <div style="font-weight:600;margin-bottom:4px"><i class="ti ti-alert-triangle"></i> Ikuti Prosedur Penyimpanan</div>
@@ -6023,7 +6660,7 @@ if(document.readyState==='loading'){
       </div>
       <div class="field">
         <label>Letak Rak <span style="font-size:10px;color:var(--text-muted)">(opsional)</span></label>
-        <input id="t4m-rak" placeholder="Contoh: Rak B2 - Kulkas 1">
+        <select id="t4m-rak"></select>
       </div>
       <div class="field">
         <label>Nama Yang Menyimpan <span style="color:red">*</span></label>
@@ -6038,6 +6675,83 @@ if(document.readyState==='loading'){
 </div>
 
 <!-- MODAL: PROSEDUR WAJIB PENYIMPANAN CHILLER/FREEZER (Tahap 4) — popup penekan agar staff tidak teledor -->
+<div class="overlay" id="modal-penggunaan-pass">
+  <div class="modal" style="max-width:400px">
+    <div class="mhead"><h3><i class="ti ti-lock"></i> Penggunaan Bahan Baku</h3>
+      <button class="icn-btn" onclick="closeModal('modal-penggunaan-pass')"><i class="ti ti-x"></i></button></div>
+    <div class="mbody">
+      <div style="font-size:12px;margin-bottom:10px">Data ini dilindungi. Masukkan password akun Owner untuk membuka.</div>
+      <div class="field"><label>Password Owner <span style="color:red">*</span></label>
+        <input id="pgp-pass" type="password" autocomplete="off" placeholder="Masukkan password akun Owner" onkeydown="if(event.key==='Enter')cekPasswordPenggunaan()">
+        <div id="pgp-err" style="display:none;font-size:11px;color:#B71C1C;margin-top:4px"></div></div>
+    </div>
+    <div class="mfoot"><button class="btn" onclick="closeModal('modal-penggunaan-pass')">Batal</button><button class="btn primary" onclick="cekPasswordPenggunaan()">Buka</button></div>
+  </div>
+</div>
+<div class="overlay" id="modal-penggunaan-pdf">
+  <div class="modal" style="max-width:420px">
+    <div class="mhead"><h3><i class="ti ti-file-type-pdf"></i> Cetak PDF Stok Opname</h3>
+      <button class="icn-btn" onclick="closeModal('modal-penggunaan-pdf')"><i class="ti ti-x"></i></button></div>
+    <div class="mbody">
+      <div style="font-size:11px;color:var(--text-muted);margin-bottom:10px">Hanya bahan yang jumlahnya tidak nol (positif maupun negatif).</div>
+      <div style="font-size:11px;font-weight:600;margin-bottom:6px">Pengelompokan</div>
+      <div style="display:flex;flex-direction:column;gap:6px;font-size:12px;margin-bottom:12px">
+        <label style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="radio" name="pgpdf-group" value="nama" checked> Urut abjad nama bahan</label>
+        <label style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="radio" name="pgpdf-group" value="rak"> Per rak (lalu abjad nama di tiap rak)</label>
+      </div>
+      <div id="pgpdf-lokasi-wrap" style="display:none">
+        <div style="font-size:11px;font-weight:600;margin-bottom:6px">Lokasi stok</div>
+        <div style="display:flex;flex-direction:column;gap:6px;font-size:12px;margin-bottom:12px">
+          <label style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="radio" name="pgpdf-lokasi" value="total" checked> Total (gudang + rak dapur)</label>
+          <label style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="radio" name="pgpdf-lokasi" value="gudang"> Gudang (segel) — per lot, dengan expired</label>
+          <label style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="radio" name="pgpdf-lokasi" value="wadah"> Rak dapur (wadah) — dengan expired</label>
+        </div>
+      </div>
+      <label style="display:flex;gap:6px;align-items:center;cursor:pointer;font-size:12px"><input type="checkbox" id="pgpdf-fisik" checked> Sertakan kolom <em>Stok fisik</em> &amp; <em>Selisih</em> (untuk dihitung di gudang)</label>
+      <div style="font-size:10px;color:var(--text-muted);margin-top:10px;line-height:1.5">Setelah klik Cetak, jendela cetak browser terbuka — pilih <strong>Simpan sebagai PDF</strong>.</div>
+    </div>
+    <div class="mfoot"><button class="btn" onclick="closeModal('modal-penggunaan-pdf')">Batal</button><button class="btn primary" onclick="cetakPdfPenggunaan()"><i class="ti ti-printer"></i>Cetak</button></div>
+  </div>
+</div>
+<div class="overlay" id="modal-penggunaan-detail">
+  <div class="modal" style="max-width:760px">
+    <div class="mhead"><h3 id="pgd-title">Rincian pergerakan</h3>
+      <button class="icn-btn" onclick="closeModal('modal-penggunaan-detail')"><i class="ti ti-x"></i></button></div>
+    <div class="mbody"><div id="pgd-body" style="overflow-x:auto"></div></div>
+    <div class="mfoot"><button class="btn primary" onclick="closeModal('modal-penggunaan-detail')">Tutup</button></div>
+  </div>
+</div>
+<div class="overlay" id="modal-hapus-rencana">
+  <div class="modal" style="max-width:440px">
+    <div class="mhead">
+      <h3 style="color:#B71C1C"><i class="ti ti-trash"></i> Hapus Perencanaan</h3>
+      <button class="icn-btn" onclick="closeModal('modal-hapus-rencana')"><i class="ti ti-x"></i></button>
+    </div>
+    <div class="mbody">
+      <div id="hr-step1">
+        <div id="hr-info" style="font-size:12px;margin-bottom:10px"></div>
+        <div class="field"><label>Password Owner <span style="color:red">*</span></label>
+          <input id="hr-pass" type="password" autocomplete="off" placeholder="Masukkan password akun Owner" onkeydown="if(event.key==='Enter')hapusRencanaCekPassword()">
+          <div id="hr-pass-err" style="display:none;font-size:11px;color:#B71C1C;margin-top:4px"></div>
+        </div>
+      </div>
+      <div id="hr-step2" style="display:none">
+        <div id="hr-info2" style="font-size:12px;margin-bottom:10px"></div>
+        <div style="font-size:11px;font-weight:600;margin-bottom:6px">Alasan menghapus perencanaan <span style="color:red">*</span></div>
+        <div style="display:flex;flex-direction:column;gap:6px;font-size:12px">
+          <label style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="radio" name="hr-alasan" value="salahInput" onchange="hapusRencanaAlasanChange()"> Salah input</label>
+          <label style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="radio" name="hr-alasan" value="stokAda" onchange="hapusRencanaAlasanChange()"> Stok masih ada</label>
+          <label style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="radio" name="hr-alasan" value="bahanTidakAda" onchange="hapusRencanaAlasanChange()"> Bahan baku tidak tersedia</label>
+          <label style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="radio" name="hr-alasan" value="lainnya" onchange="hapusRencanaAlasanChange()"> Lainnya</label>
+        </div>
+        <div class="field" id="hr-lainnya-wrap" style="display:none;margin-top:8px"><label>Tuliskan alasan</label><input id="hr-lainnya" type="text" maxlength="200" placeholder="Isi alasan penghapusan"></div>
+        <div style="font-size:10px;color:var(--text-muted);margin-top:10px;line-height:1.5">Perencanaan akan dipindahkan ke Histori Perencanaan Dihapus. Stok bahan baku tidak berubah.</div>
+      </div>
+    </div>
+    <div class="mfoot" id="hr-foot1"><button class="btn" onclick="closeModal('modal-hapus-rencana')">Batal</button><button class="btn primary" onclick="hapusRencanaCekPassword()">Lanjut</button></div>
+    <div class="mfoot" id="hr-foot2" style="display:none"><button class="btn" onclick="closeModal('modal-hapus-rencana')">Batal</button><button class="btn danger" onclick="hapusRencanaSubmit()"><i class="ti ti-trash"></i>Hapus Perencanaan</button></div>
+  </div>
+</div>
 <div class="overlay" id="modal-t4-sop-popup">
   <div class="modal" style="max-width:420px">
     <div class="mhead">
@@ -6506,6 +7220,10 @@ function t5InjectPage(){
               '<label>Nama Operator Pengemasan <span style="color:red">*</span></label>'+
               '<input id="t5-operator" placeholder="Nama staf pengemasan">'+
             '</div>'+
+            '<div class="field" style="max-width:420px">'+
+              '<label>Rak penyimpanan produk siap kirim <span style="font-size:10px;color:var(--text-muted)">(pilih dari daftar)</span></label>'+
+              '<select id="t5-rak"></select>'+
+            '</div>'+
             '<button class="btn success" id="t5-btn-simpan" onclick="SgcT5.simpanPengemasan()"><i class="ti ti-check"></i>Simpan Pengemasan</button>'+
           '</div>'+
         '</div>'+
@@ -6896,6 +7614,8 @@ window.SgcT5.simpanPengemasan=function(){
   if(!rows.length){SgcUxAction.restore(btn);alert('Tambahkan minimal 1 SKU yang akan dikemas.');return;}
   var operator=(document.getElementById('t5-operator').value||'').trim();
   if(!operator){SgcUxAction.restore(btn);alert('Nama operator pengemasan wajib diisi.');return;}
+  var rakKirimVal=((document.getElementById('t5-rak')||{}).value||'').trim();
+  if(window.SgcGudang && SgcGudang.adaRak('siap_kirim') && !rakKirimVal){SgcUxAction.restore(btn);alert('Pilih rak penyimpanan produk siap kirim.');return;}
   var expiryInfo=S5._wip.expiryInfo||sgcGetKemasExpiryInfo(S5._wip.batch);
   /* Expired produk adalah pengaturan pendukung; batch tetap boleh dikemas bila belum dikonfigurasi. */
   /* Prosedur yang belum dikonfigurasi tidak boleh memblokir pengemasan. */
@@ -6929,7 +7649,8 @@ window.SgcT5.simpanPengemasan=function(){
     jenisPenyimpananAsal:S5._wip.batch.jenisPenyimpanan||'',
     tglExpired:expiryInfo.date,
     expiredDasar:expiryInfo.source,
-    expiredMasaSimpanHari:expiryInfo.days
+    expiredMasaSimpanHari:expiryInfo.days,
+    rakKirim:rakKirimVal
   };
   S5.histori.push(record);
   t5Save();
@@ -6951,6 +7672,7 @@ window.SgcT5.simpanPengemasan=function(){
   document.getElementById('t5-batch-info').style.display='none';
   document.getElementById('t5-form-area').style.display='none';
   document.getElementById('t5-operator').value='';
+  var _t5r=document.getElementById('t5-rak'); if(_t5r) _t5r.value='';
   document.getElementById('t5-item-rows').innerHTML='';
   document.getElementById('t5-sisa-info').style.display='none';
   document.getElementById('t5-prosedur-wajib').style.display='none';
@@ -7490,6 +8212,839 @@ function exportDataJSON() {
 }
 </script>
 
+<script>
+/* ══════════════════════════════════════════════════════════════════
+   MODUL BARU: GUDANG, RAK, BUKA SEGEL & WADAH, NILAI RUPIAH, PDF AUDIT
+   - Setting (khusus Owner): master gudang + rak (nama rak + jumlah level, level 1 = paling bawah)
+   - 4 peruntukan gudang: bahan_segel, bahan_wadah, pra_kemas (Tahap 4), siap_kirim (Tahap 5)
+   - Mode Biasa (default)  : sistem berjalan seperti sebelumnya (satu stok per bahan)
+   - Mode Gudang & Wadah   : stok dipisah gudang (segel) dan rak dapur (wadah); produksi
+                             mengurangi stok wadah; wadah hanya terisi lewat "Buka Segel".
+   - Nilai rupiah          : rata-rata bergerak; nilai pemakaian dibekukan per eksekusi.
+   ══════════════════════════════════════════════════════════════════ */
+var SgcGudang=(function(){
+  var LS_CFG='sgc_gudang_cfg_v1', LS_GUD='sgc_gudang_master_v1', LS_RAK='sgc_rak_master_v1', LS_BUKA='sgc_buka_segel_v1';
+  var PER={
+    bahan_segel:'Bahan baku — gudang (segel utuh)',
+    bahan_wadah:'Bahan baku — rak dapur (wadah / toples terbuka)',
+    pra_kemas:'Produk sebelum dikemas (Tahap 4)',
+    siap_kirim:'Produk selesai dikemas, siap kirim ke gudang utama (Tahap 5)'
+  };
+  function lsGet(k,def){ try{ var r=localStorage.getItem(k); return r?JSON.parse(r):def; }catch(e){ return def; } }
+  function lsSet(k,v){ try{ localStorage.setItem(k,JSON.stringify(v)); }catch(e){} }
+  var S={
+    cfg:lsGet(LS_CFG,null)||{id:'main',mode:'biasa',warnHari:30,aktifPada:'',aktifOleh:'',pembelianSebelum:[],eksekusiSebelum:[],awal:{},diubahPada:''},
+    gudang:lsGet(LS_GUD,[]), rak:lsGet(LS_RAK,[]), buka:lsGet(LS_BUKA,[])
+  };
+  function el(id){ return document.getElementById(id); }
+  function esc(v){ return rencEsc(v); }
+  function owner(){ return (typeof currentRole!=='undefined') && currentRole==='owner'; }
+  function oleh(){ return (window._sgcCurrentAccount&&window._sgcCurrentAccount.nama)||''; }
+  function uid(p){ return p+'-'+Date.now().toString(36)+Math.random().toString(36).slice(2,6); }
+  function nat(a,b){ return String(a).localeCompare(String(b),'id',{numeric:true,sensitivity:'base'}); }
+  function sync(col,item){ try{ if(typeof window._sgcSaveItem==='function') window._sgcSaveItem(col,item,'id'); }catch(e){} }
+  function aktif(){ return S.cfg.mode==='gudang'; }
+  function nmBahan(b){ return owner()?b.nama:b.kode; }
+
+  function simpanCfg(){ S.cfg.diubahPada=new Date().toISOString(); lsSet(LS_CFG,S.cfg); sync('gudang_cfg',S.cfg); }
+  function simpanG(g){ lsSet(LS_GUD,S.gudang); sync('gudang_master',g); }
+  function simpanR(r){ lsSet(LS_RAK,S.rak); sync('rak_master',r); }
+  function simpanB(x){ lsSet(LS_BUKA,S.buka); sync('buka_segel',x); }
+
+  /* ───────── Lokasi (gudang → rak → level) ───────── */
+  function gudangAktif(){ return S.gudang.filter(function(g){return !g.hapus;}); }
+  function rakAda(){ return S.rak.filter(function(r){return !r.hapus;}); }
+  function labelLvl(g,r,l){ return g.nama+' – '+r.nama+' – Level '+l; }
+  function daftarLokasi(per){
+    var out=[];
+    gudangAktif().filter(function(g){return g.aktif!==false&&g.peruntukan===per;}).sort(function(a,b){return nat(a.nama,b.nama);}).forEach(function(g){
+      rakAda().filter(function(r){return r.aktif!==false&&r.gudangId===g.id;}).sort(function(a,b){return nat(a.nama,b.nama);}).forEach(function(r){
+        for(var l=1;l<=(parseInt(r.jmlLevel)||1);l++) out.push({id:r.id+'#'+l,label:labelLvl(g,r,l)});
+      });
+    });
+    return out;
+  }
+  function labelLokasi(id){
+    if(!id) return '';
+    var p=String(id).split('#'); var r=S.rak.find(function(x){return x.id===p[0];}); if(!r) return '';
+    var g=S.gudang.find(function(x){return x.id===r.gudangId;}); if(!g) return '';
+    return labelLvl(g,r,p[1]||1);
+  }
+  /* value option = id lokasi (opsi 'byLabel' → value = label teks, dipakai Tahap 4 & 5 yang menyimpan teks) */
+  function isiSelect(selId,per,cur,byLabel){
+    var sel=el(selId); if(!sel) return;
+    var opts=daftarLokasi(per); var h='<option value="">— Pilih rak —</option>'; var ada=false;
+    var curId=byLabel?'':cur, curLbl=byLabel?(cur||''):'';
+    opts.forEach(function(o){
+      var v=byLabel?o.label:o.id;
+      var s=byLabel?(o.label===curLbl&&curLbl):(o.id===curId&&curId);
+      if(s) ada=true;
+      h+='<option value="'+esc(v)+'"'+(s?' selected':'')+'>'+esc(o.label)+'</option>';
+    });
+    if(!ada){
+      if(!byLabel&&curId&&labelLokasi(curId)){ h+='<option value="'+esc(curId)+'" selected>'+esc(labelLokasi(curId))+' (nonaktif)</option>'; ada=true; }
+      else if(byLabel&&curLbl){ h+='<option value="'+esc(curLbl)+'" selected>'+esc(curLbl)+' (lama — belum diatur)</option>'; ada=true; }
+    }
+    if(!opts.length&&!ada) h='<option value="">— Belum ada rak di menu Setting —</option>';
+    sel.innerHTML=h;
+  }
+  function segarkanSelect(){
+    var s5=el('t5-rak'); if(s5){ var c=s5.value; isiSelect('t5-rak','siap_kirim',c,true); }
+  }
+  function adaRak(per){ return daftarLokasi(per).length>0; }
+  function rakBahan(b){ if(!b) return ''; return (b.rakId&&labelLokasi(b.rakId))||b.rak||''; }
+  function rakDapurBahan(b){ if(!b) return ''; return (b.rakDapurId&&labelLokasi(b.rakDapurId))||b.rakDapur||''; }
+
+  function isiDropdownBahan(b){
+    b=b||null;
+    var legacy=b&&b.rak&&!b.rakId?b.rak:'';
+    var sel=el('mb-rak'); if(sel){
+      isiSelect('mb-rak','bahan_segel',b?b.rakId:'',false);
+      if(legacy&&!(b&&b.rakId)){ sel.insertAdjacentHTML('beforeend','<option value="__lama__" selected>'+esc(legacy)+' (lama — belum diatur)</option>'); }
+    }
+    isiSelect('mb-rak-dapur','bahan_wadah',b?b.rakDapurId:'',false);
+    var m=el('mb-masa-buka'); if(m) m.value=(b&&b.masaBukaHari)?b.masaBukaHari:'';
+  }
+  function bacaRakBahan(){
+    var s=el('mb-rak'), d=el('mb-rak-dapur'), r={rakId:'',rak:'',rakDapurId:'',rakDapur:''};
+    if(s){ if(s.value==='__lama__'){ r.rakId=''; r.rak=(s.options[s.selectedIndex].text||'').replace(/ \(lama — belum diatur\)$/,''); } else { r.rakId=s.value||''; r.rak=r.rakId?labelLokasi(r.rakId):''; } }
+    if(d){ r.rakDapurId=d.value||''; r.rakDapur=r.rakDapurId?labelLokasi(r.rakDapurId):''; }
+    return r;
+  }
+
+  /* ───────── Status expired ───────── */
+  function selisihHari(exp){ if(!exp) return null; var a=new Date(exp+'T00:00:00'), b=new Date(today()+'T00:00:00'); return Math.round((a-b)/864e5); }
+  function statusExp(exp){
+    var d=selisihHari(exp);
+    if(d===null) return {cls:'b-gray',label:'Tanpa expired',d:null};
+    if(d<0) return {cls:'b-red',label:'Expired '+(-d)+' hari lalu',d:d};
+    if(d<=(parseInt(S.cfg.warnHari)||30)) return {cls:'b-amber',label:d+' hari lagi',d:d};
+    return {cls:'b-green',label:d+' hari lagi',d:d};
+  }
+
+  /* ───────── Hitung split stok gudang / wadah per bahan ───────── */
+  function toSet(arr){ var o={}; (arr||[]).forEach(function(x){ o[x]=1; }); return o; }
+  function cmpLot(a,b){
+    if(a.exp&&b.exp) return a.exp.localeCompare(b.exp)||String(a.tgl).localeCompare(String(b.tgl));
+    if(a.exp) return -1; if(b.exp) return 1;
+    return String(a.tgl).localeCompare(String(b.tgl));
+  }
+  function cmpWadah(a,b){
+    if(a.awal&&!b.awal) return -1; if(b.awal&&!a.awal) return 1;
+    return cmpLot(a,b);
+  }
+  function hitungSplit(hit){
+    hit=hit||sgcHitungPenggunaanBahan();
+    var out={}, cfg=S.cfg, sbl=toSet(cfg.pembelianSebelum), seb=toSet(cfg.eksekusiSebelum), tglAktif=String(cfg.aktifPada||'').slice(0,10);
+    Object.keys(hit.data).forEach(function(k){
+      var h=hit.data[k]; var aw=(cfg.awal&&cfg.awal[k])||{gudang:0,wadah:(h.awal||0)};
+      var lots=[], beliPost=0, pakaiPost=0;
+      if(aw.gudang>0.0001) lots.push({id:'AWAL-'+k,kode:k,tgl:tglAktif,sumber:'Saldo awal',exp:'',qty:aw.gudang,terpakai:0});
+      h.tx.forEach(function(t){
+        if(t.jenis==='masuk'){ if(t.pid&&!sbl[t.pid]){ beliPost+=t.qty; lots.push({id:t.pid,kode:k,tgl:t.tgl,sumber:t.ref,exp:t.exp||'',qty:t.qty,terpakai:0}); } }
+        else if(t.eid&&!seb[t.eid]){ pakaiPost+=t.qty; }
+      });
+      var bk=S.buka.filter(function(x){return !x.batal&&x.kode===k;}); var bukaQty=0;
+      bk.forEach(function(x){ bukaQty+=x.qty; var l=lots.find(function(z){return z.id===x.lotId;}); if(l) l.terpakai+=x.qty; });
+      lots.forEach(function(l){ l.sisa=l.qty-l.terpakai; });
+      var wen=[];
+      if(Math.abs(aw.wadah)>0.0001) wen.push({id:'AWAL-W-'+k,tgl:tglAktif,sumber:'Saldo awal',exp:'',qty:aw.wadah,rak:'',awal:true});
+      bk.forEach(function(x){ wen.push({id:x.id,tgl:x.tgl,sumber:'Buka segel',exp:x.expSetelahBuka||'',qty:x.qty,rak:x.rakWadahLabel||''}); });
+      var rem=pakaiPost;
+      wen.filter(function(e){return e.qty>0;}).sort(cmpWadah).forEach(function(e){ var t=Math.min(rem,e.qty); e.sisa=e.qty-t; rem-=t; });
+      wen.filter(function(e){return !(e.qty>0);}).forEach(function(e){ e.sisa=e.qty; });
+      out[k]={gudang:aw.gudang+beliPost-bukaQty, wadah:aw.wadah+bukaQty-pakaiPost, lots:lots.sort(cmpLot), wadahEntries:wen.sort(cmpWadah), pakaiPost:pakaiPost};
+    });
+    return out;
+  }
+
+  /* ───────── Dashboard: alert expired ───────── */
+  function kumpulExpired(split){
+    var res={lewat:[],dekat:[]};
+    Object.keys(split).forEach(function(k){
+      var b=getBahan(k); if(!b) return; var sp=split[k];
+      sp.lots.forEach(function(l){ if(l.sisa>0.0001&&l.exp){ var s=statusExp(l.exp); if(s.d<0) res.lewat.push({b:b,lok:'gudang',exp:l.exp,s:s}); else if(s.cls==='b-amber') res.dekat.push({b:b,lok:'gudang',exp:l.exp,s:s}); } });
+      sp.wadahEntries.forEach(function(e){ if(e.sisa>0.0001&&e.exp){ var s=statusExp(e.exp); if(s.d<0) res.lewat.push({b:b,lok:'wadah',exp:e.exp,s:s}); else if(s.cls==='b-amber') res.dekat.push({b:b,lok:'wadah',exp:e.exp,s:s}); } });
+    });
+    return res;
+  }
+  function daftarNama(arr,maks){
+    return arr.slice(0,maks||5).map(function(x){ return '<strong>'+esc(nmBahan(x.b))+'</strong> ('+(x.lok==='gudang'?'gudang':'dapur')+', '+fmtDate(x.exp)+')'; }).join('; ')+(arr.length>(maks||5)?' …':'');
+  }
+  function alertDashboardHtml(){
+    if(!aktif()) return '';
+    var r; try{ r=kumpulExpired(hitungSplit()); }catch(e){ return ''; }
+    var h='';
+    if(r.lewat.length) h+='<div class="alert-box danger"><i class="ti ti-calendar-x" aria-hidden="true"></i><div><strong>'+r.lewat.length+' stok bahan baku sudah expired:</strong> '+daftarNama(r.lewat)+'. Cek di menu Buka Segel &amp; Wadah.</div></div>';
+    if(r.dekat.length) h+='<div class="alert-box warn"><i class="ti ti-calendar-time" aria-hidden="true"></i><div><strong>'+r.dekat.length+' stok bahan baku mendekati expired (≤ '+(S.cfg.warnHari||30)+' hari):</strong> '+daftarNama(r.dekat)+'.</div></div>';
+    return h;
+  }
+
+  /* ═════════ HALAMAN: BUKA SEGEL & WADAH ═════════ */
+  function renderGudang(){
+    var ban=el('gd-banner'); if(!ban) return;
+    var isi=el('gd-isi');
+    if(!aktif()){
+      ban.innerHTML='<div class="alert-box warn"><i class="ti ti-info-circle" aria-hidden="true"></i><div><strong>Mode Gudang &amp; Wadah belum diaktifkan.</strong> Sistem berjalan seperti biasa (satu stok per bahan). '+(owner()?'Owner dapat mengaktifkannya di menu <strong>Setting</strong> setelah rak dan expired siap.':'Hubungi Owner untuk mengaktifkannya.')+'</div></div>';
+      if(isi) isi.style.display='none'; return;
+    }
+    ban.innerHTML=''; if(isi) isi.style.display='';
+    var hit=sgcHitungPenggunaanBahan(); var split=hitungSplit(hit);
+    var q=(el('gd-search').value||'').toLowerCase();
+    var kodes=Object.keys(hit.data).filter(function(k){ var b=hit.data[k].b; return !q||String(b.kode).toLowerCase().includes(q)||String(b.nama).toLowerCase().includes(q); })
+      .sort(function(a,b){ return nat(hit.data[a].b.nama,hit.data[b].b.nama); });
+    var ex=kumpulExpired(split);
+    var al='';
+    if(ex.lewat.length) al+='<div class="alert-box danger"><i class="ti ti-calendar-x"></i><div><strong>'+ex.lewat.length+' stok sudah expired:</strong> '+daftarNama(ex.lewat,8)+'</div></div>';
+    if(ex.dekat.length) al+='<div class="alert-box warn"><i class="ti ti-calendar-time"></i><div><strong>'+ex.dekat.length+' stok mendekati expired:</strong> '+daftarNama(ex.dekat,8)+'</div></div>';
+    el('gd-alerts').innerHTML=al;
+    /* ringkasan */
+    var sum='', lotRows='', wRows='';
+    kodes.forEach(function(k){
+      var h=hit.data[k], b=h.b, sp=split[k], konv=parseFloat(b.konversi)||1;
+      var nx=sp.lots.find(function(l){return l.sisa>0.0001&&l.exp;})||sp.lots.find(function(l){return l.sisa>0.0001;});
+      var nxTxt=nx?((nx.exp?'Exp '+fmtDate(nx.exp):'Tanpa expired')+' • '+pgFmt(nx.sisa)+' '+esc(b.sat)):'<span style="color:var(--text-muted)">—</span>';
+      if(Math.abs(sp.gudang)<0.0001&&Math.abs(sp.wadah)<0.0001&&!nx) return;
+      sum+='<tr><td><code>'+esc(b.kode)+'</code></td><td>'+esc(nmBahan(b))+'</td><td>'+esc(b.sat)+'</td>'+
+        '<td style="text-align:right">'+pgFmt(sp.gudang)+'</td>'+
+        '<td style="text-align:right;'+(sp.wadah<-0.0001?'color:#B71C1C;font-weight:600':'')+'">'+pgFmt(sp.wadah)+'</td>'+
+        '<td style="text-align:right;font-weight:600">'+pgFmt(sp.gudang+sp.wadah)+'</td><td>'+nxTxt+'</td>'+
+        '<td><button class="btn sm" onclick="SgcGudang.bukaForm(&quot;'+esc(b.kode)+'&quot;)"><i class="ti ti-box-seam"></i>Buka segel</button></td></tr>';
+      sp.lots.forEach(function(l,i){
+        if(Math.abs(l.sisa)<0.0001) return; var s=statusExp(l.exp);
+        lotRows+='<tr><td><code>'+esc(b.kode)+'</code></td><td>'+esc(nmBahan(b))+'</td><td>'+esc(l.sumber)+'</td>'+
+          '<td>'+(l.exp?fmtDate(l.exp):'—')+'</td><td><span class="badge '+s.cls+'">'+esc(s.label)+'</span></td>'+
+          '<td style="text-align:right;font-weight:600">'+pgFmt(l.sisa)+' '+esc(b.sat)+(konv>1?' <span style="color:var(--text-muted);font-weight:400">('+pgFmt(l.sisa/konv)+' '+esc(b.kemasan||'kemasan')+')</span>':'')+'</td>'+
+          '<td>'+esc(rakBahan(b)||'—')+'</td></tr>';
+      });
+      sp.wadahEntries.forEach(function(e){
+        if(Math.abs(e.sisa)<0.0001) return; var s=statusExp(e.exp);
+        wRows+='<tr><td><code>'+esc(b.kode)+'</code></td><td>'+esc(nmBahan(b))+'</td><td>'+esc(e.sumber)+(e.tgl?' • '+fmtDate(e.tgl):'')+'</td>'+
+          '<td>'+esc(e.rak||rakDapurBahan(b)||'—')+'</td><td>'+(e.exp?fmtDate(e.exp):'—')+'</td><td><span class="badge '+s.cls+'">'+esc(s.label)+'</span></td>'+
+          '<td style="text-align:right;font-weight:600">'+pgFmt(e.sisa)+' '+esc(b.sat)+'</td></tr>';
+      });
+      if(sp.wadah<-0.0001){ wRows+='<tr><td><code>'+esc(b.kode)+'</code></td><td>'+esc(nmBahan(b))+'</td><td colspan="4" style="color:#B71C1C">Stok wadah minus — buka segel belum dicatat</td><td style="text-align:right;color:#B71C1C;font-weight:600">'+pgFmt(sp.wadah)+' '+esc(b.sat)+'</td></tr>'; }
+    });
+    el('gd-sum').innerHTML=sum||'<tr><td colspan="8"><div class="empty-state"><i class="ti ti-box-off"></i>Belum ada stok</div></td></tr>';
+    el('gd-lot').innerHTML=lotRows||'<tr><td colspan="7"><div class="empty-state"><i class="ti ti-box-off"></i>Belum ada stok gudang</div></td></tr>';
+    el('gd-wadah').innerHTML=wRows||'<tr><td colspan="7"><div class="empty-state"><i class="ti ti-box-off"></i>Belum ada stok di rak dapur</div></td></tr>';
+    /* riwayat */
+    var rh=S.buka.slice().sort(function(a,b){return String(b.waktu).localeCompare(String(a.waktu));}).slice(0,60).map(function(x){
+      var w=''; try{ w=new Date(x.waktu).toLocaleString('id-ID',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}); }catch(e){}
+      var b=getBahan(x.kode);
+      return '<tr'+(x.batal?' style="opacity:.55;text-decoration:line-through"':'')+'><td>'+esc(w)+'</td><td><code>'+esc(x.kode)+'</code> '+esc(b?nmBahan(b):'')+'</td>'+
+        '<td style="text-align:right">'+pgFmt(x.qtyKemasan)+' '+esc(x.satKemasan||'kemasan')+' = '+pgFmt(x.qty)+' '+esc(x.sat)+'</td>'+
+        '<td>'+(x.lotExp?fmtDate(x.lotExp):'tanpa expired')+'</td><td>'+esc(x.rakWadahLabel||'—')+'</td><td>'+(x.expSetelahBuka?fmtDate(x.expSetelahBuka):'—')+'</td><td>'+esc(x.oleh||'')+'</td>'+
+        '<td>'+(x.batal?'<span class="badge b-gray">Dibatalkan</span>':(owner()?'<button class="icn-btn" title="Batalkan" onclick="SgcGudang.batalkanBuka(&quot;'+esc(x.id)+'&quot;)"><i class="ti ti-arrow-back-up"></i></button>':''))+'</td></tr>';
+    }).join('');
+    el('gd-riwayat').innerHTML=rh||'<tr><td colspan="8"><div class="empty-state"><i class="ti ti-history"></i>Belum ada transaksi buka segel</div></td></tr>';
+  }
+
+  /* ───────── Form buka segel ───────── */
+  var bs={b:null,lots:[]};
+  function bukaForm(kode){
+    if(!aktif()){ alert('Mode Gudang & Wadah belum diaktifkan oleh Owner (menu Setting).'); return; }
+    if(!(window.bahanData||[]).length){ alert('Belum ada bahan baku.'); return; }
+    el('bs-cari').value=''; isiBahanSelect(kode||''); el('bs-oleh').value=oleh();
+    onBahan(true); openModal('modal-bukasegel');
+  }
+  function isiBahanSelect(pilih){
+    var q=(el('bs-cari').value||'').toLowerCase(); var cur=pilih||el('bs-bahan').value;
+    var list=(window.bahanData||[]).slice().sort(function(a,b){return nat(a.nama,b.nama);}).filter(function(b){ return !q||String(b.kode).toLowerCase().includes(q)||String(b.nama).toLowerCase().includes(q); });
+    el('bs-bahan').innerHTML=list.map(function(b){ return '<option value="'+esc(b.kode)+'"'+(b.kode===cur?' selected':'')+'>'+esc(b.kode)+(owner()?' — '+esc(b.nama):'')+'</option>'; }).join('')||'<option value="">Tidak ditemukan</option>';
+  }
+  function cariBahan(){ isiBahanSelect(''); onBahan(true); }
+  function onBahan(reset){
+    var kode=el('bs-bahan').value; var b=getBahan(kode); bs.b=b; bs.lots=[];
+    if(!b){ el('bs-lot').innerHTML=''; el('bs-info').innerHTML=''; return; }
+    var sp=hitungSplit()[kode]; var konv=parseFloat(b.konversi)||1;
+    bs.lots=(sp?sp.lots:[]).filter(function(l){return l.sisa>0.0001;});
+    el('bs-lot').innerHTML=bs.lots.map(function(l,i){
+      return '<option value="'+esc(l.id)+'">'+(l.exp?'Exp '+fmtDate(l.exp):'Tanpa expired')+' — sisa '+pgFmt(l.sisa)+' '+esc(b.sat)+(konv>1?' ('+pgFmt(l.sisa/konv)+' '+esc(b.kemasan||'kemasan')+')':'')+' • '+esc(l.sumber)+(i===0?'  ← ambil dulu':'')+'</option>';
+    }).join('')||'<option value="">Tidak ada stok gudang</option>';
+    el('bs-info').innerHTML=bs.lots.length?'':'<div class="alert-box danger" style="margin:6px 0"><i class="ti ti-alert-triangle"></i><div>Tidak ada stok gudang (segel) untuk bahan ini. Catat pembelian dulu di menu Pembelian.</div></div>';
+    isiSelect('bs-rak','bahan_wadah',b.rakDapurId||'',false);
+    el('bs-kemasan').value=''; hitungPrev(); setDefaultExp();
+    var st=el('bs-status'); if(st) st.innerHTML='Satuan kemasan: <strong>'+esc(b.kemasan||'kemasan')+'</strong> • konversi <strong>'+pgFmt(konv)+' '+esc(b.sat)+'</strong> per kemasan';
+  }
+  function lotTerpilih(){ var id=el('bs-lot').value; return bs.lots.find(function(l){return l.id===id;})||null; }
+  function setDefaultExp(){
+    var l=lotTerpilih(), b=bs.b; var e=l&&l.exp?l.exp:'';
+    var masa=b&&parseInt(b.masaBukaHari)>0?parseInt(b.masaBukaHari):0;
+    if(masa){ var d=new Date(today()+'T00:00:00'); d.setDate(d.getDate()+masa); var iso=d.toISOString().slice(0,10); if(!e||iso<e) e=iso; }
+    el('bs-exp').value=e;
+  }
+  function hitungPrev(){
+    var b=bs.b; if(!b){ return; } var k=parseFloat(el('bs-kemasan').value)||0, konv=parseFloat(b.konversi)||1, q=k*konv, l=lotTerpilih();
+    var t=k>0?'= <strong>'+pgFmt(q)+' '+esc(b.sat)+'</strong> masuk ke wadah':'';
+    if(k>0&&l&&q>l.sisa+0.0001) t+=' <span style="color:#B71C1C">— melebihi sisa lot ('+pgFmt(l.sisa)+' '+esc(b.sat)+')</span>';
+    el('bs-prev').innerHTML=t;
+  }
+  function simpanBuka(){
+    var b=bs.b; if(!b){ alert('Pilih bahan terlebih dahulu.'); return; }
+    var l=lotTerpilih(); if(!l){ alert('Tidak ada lot gudang yang dipilih. Catat pembelian dulu.'); return; }
+    var k=parseFloat(el('bs-kemasan').value)||0; if(k<=0){ alert('Jumlah kemasan yang dibuka harus lebih dari 0.'); return; }
+    var konv=parseFloat(b.konversi)||1; var q=k*konv;
+    if(adaRak('bahan_wadah')&&!el('bs-rak').value){ alert('Pilih rak dapur tujuan.'); return; }
+    var op=(el('bs-oleh').value||'').trim(); if(!op){ alert('Nama petugas wajib diisi.'); return; }
+    if(bs.lots[0]&&l.id!==bs.lots[0].id){ if(!confirm('Lot yang dipilih BUKAN yang paling dekat expired (urutan FEFO). Lanjutkan?')) return; }
+    if(q>l.sisa+0.0001){ if(!confirm('Jumlah melebihi sisa lot ('+pgFmt(l.sisa)+' '+b.sat+'). Lanjutkan?')) return; }
+    var rakId=el('bs-rak').value||'';
+    var x={id:uid('BS'),tgl:today(),waktu:new Date().toISOString(),kode:b.kode,nama:b.nama,lotId:l.id,lotExp:l.exp||'',lotSumber:l.sumber,
+      qtyKemasan:k,satKemasan:b.kemasan||'kemasan',qty:q,sat:b.sat,rakWadahId:rakId,rakWadahLabel:rakId?labelLokasi(rakId):'',
+      expSetelahBuka:el('bs-exp').value||'',oleh:op,batal:false};
+    S.buka.push(x); simpanB(x);
+    closeModal('modal-bukasegel'); renderGudang();
+    if(document.getElementById('page-penggunaan')&&document.getElementById('page-penggunaan').classList.contains('active')) renderPenggunaan();
+  }
+  function batalkanBuka(id){
+    if(!owner()){ alert('Hanya Owner yang dapat membatalkan transaksi buka segel.'); return; }
+    var x=S.buka.find(function(z){return z.id===id;}); if(!x||x.batal) return;
+    var a=prompt('Alasan pembatalan buka segel ini (wajib):'); if(!a||a.trim().length<3) return;
+    x.batal=true; x.batalAlasan=a.trim(); x.batalOleh=oleh()||'Owner'; x.batalPada=new Date().toISOString(); simpanB(x); renderGudang();
+  }
+
+  /* ═════════ HALAMAN: SETTING ═════════ */
+  function levelTerpakaiMax(rakId){
+    var pre=rakId+'#', mx=0;
+    function cek(id){ if(id&&String(id).indexOf(pre)===0){ mx=Math.max(mx,parseInt(String(id).split('#')[1])||1); } }
+    (window.bahanData||[]).forEach(function(b){ cek(b.rakId); cek(b.rakDapurId); });
+    S.buka.forEach(function(x){ if(!x.batal) cek(x.rakWadahId); });
+    var r=S.rak.find(function(z){return z.id===rakId;}), g=r&&S.gudang.find(function(z){return z.id===r.gudangId;});
+    if(r&&g){
+      var lbl={}; for(var l=1;l<=(parseInt(r.jmlLevel)||1);l++) lbl[labelLvl(g,r,l)]=l;
+      var kenal=function(t){ if(t&&lbl[t]) mx=Math.max(mx,lbl[t]); };
+      ((window.SgcT4&&window.SgcT4.stokSimpan)||[]).forEach(function(i){ kenal(i.rakLokasi); });
+      ((window.SgcT5&&window.SgcT5.histori)||[]).forEach(function(i){ kenal(i.rakKirim); });
+    }
+    return mx;
+  }
+  function rakDipakai(rakId){ return levelTerpakaiMax(rakId)>0; }
+  function gudangDipakai(gid){ return rakAda().some(function(r){ return r.gudangId===gid && rakDipakai(r.id); }); }
+
+  function renderSetting(){
+    var host=el('st-isi'); if(!host) return;
+    if(!owner()){ host.innerHTML='<div class="alert-box danger"><i class="ti ti-lock"></i><div>Setting hanya dapat diakses oleh Owner.</div></div>'; return; }
+    var h='';
+    /* kartu mode */
+    h+='<div class="card" style="margin-bottom:14px"><div class="card-head"><span style="font-weight:500;font-size:12px"><i class="ti ti-toggle-right"></i> Mode penyimpanan bahan baku</span></div><div class="card-body">';
+    if(aktif()){
+      h+='<div class="alert-box ok" style="margin:0 0 10px"><i class="ti ti-check"></i><div><strong>Mode Gudang &amp; Wadah AKTIF</strong> sejak '+esc(S.cfg.aktifPada?new Date(S.cfg.aktifPada).toLocaleString('id-ID'):'-')+(S.cfg.aktifOleh?' oleh '+esc(S.cfg.aktifOleh):'')+'. Produksi mengurangi stok wadah di rak dapur; wadah terisi hanya lewat Buka Segel. Pembelian wajib berexpired.</div></div>';
+    } else {
+      h+='<div class="alert-box warn" style="margin:0 0 10px"><i class="ti ti-info-circle"></i><div><strong>Mode Biasa (default).</strong> Sistem berjalan seperti sebelumnya: satu stok per bahan, expired di pembelian boleh kosong. Aktifkan Mode Gudang &amp; Wadah kalau rak dan expired sudah siap. <strong>Setelah diaktifkan tidak bisa dimatikan lagi.</strong></div></div>'+
+        '<button class="btn primary" onclick="SgcGudang.bukaAktifkan()"><i class="ti ti-player-play"></i>Aktifkan Mode Gudang &amp; Wadah</button>';
+    }
+    h+='<div class="field" style="max-width:300px;margin-top:12px"><label>Peringatan mendekati expired (hari)</label><input id="st-warn" type="number" min="1" value="'+(parseInt(S.cfg.warnHari)||30)+'" onchange="SgcGudang.setWarn(this.value)"></div>';
+    h+='</div></div>';
+    /* kartu gudang */
+    h+='<div class="card" style="margin-bottom:14px"><div class="card-head" style="display:flex;justify-content:space-between;align-items:center"><span style="font-weight:500;font-size:12px"><i class="ti ti-building-warehouse"></i> Gudang &amp; peruntukannya</span><button class="btn sm primary" onclick="SgcGudang.formGudang()"><i class="ti ti-plus"></i>Tambah gudang</button></div><div class="card-body">';
+    var gs=gudangAktif().sort(function(a,b){return nat(a.nama,b.nama);});
+    if(!gs.length) h+='<div class="empty-state" style="padding:16px"><i class="ti ti-building-warehouse"></i>Belum ada gudang. Tambah gudang lalu pilih untuk apa gudang itu.</div>';
+    else {
+      h+='<div class="table-wrap"><table><thead><tr><th>Nama gudang</th><th>Peruntukan</th><th>Jumlah rak</th><th>Status</th><th></th></tr></thead><tbody>';
+      gs.forEach(function(g){
+        var n=rakAda().filter(function(r){return r.gudangId===g.id;}).length;
+        h+='<tr><td><strong>'+esc(g.nama)+'</strong></td><td>'+esc(PER[g.peruntukan]||g.peruntukan)+'</td><td>'+n+'</td><td>'+(g.aktif===false?'<span class="badge b-gray">Nonaktif</span>':'<span class="badge b-green">Aktif</span>')+'</td>'+
+          '<td style="white-space:nowrap"><button class="icn-btn" title="Edit" onclick="SgcGudang.formGudang(&quot;'+g.id+'&quot;)"><i class="ti ti-edit"></i></button>'+
+          '<button class="icn-btn" title="'+(g.aktif===false?'Aktifkan':'Nonaktifkan')+'" onclick="SgcGudang.toggleGudang(&quot;'+g.id+'&quot;)"><i class="ti ti-'+(g.aktif===false?'player-play':'player-pause')+'"></i></button>'+
+          (n===0?'<button class="icn-btn" title="Hapus" onclick="SgcGudang.hapusGudang(&quot;'+g.id+'&quot;)"><i class="ti ti-trash"></i></button>':'')+'</td></tr>';
+      });
+      h+='</tbody></table></div>';
+    }
+    h+='</div></div>';
+    /* kartu rak */
+    h+='<div class="card"><div class="card-head" style="display:flex;justify-content:space-between;align-items:center"><span style="font-weight:500;font-size:12px"><i class="ti ti-columns"></i> Rak &amp; level (level 1 = paling bawah)</span><button class="btn sm primary" onclick="SgcGudang.formRak()"'+(gs.length?'':' disabled')+'><i class="ti ti-plus"></i>Tambah rak</button></div><div class="card-body">';
+    var rs=rakAda().sort(function(a,b){ var ga=S.gudang.find(function(z){return z.id===a.gudangId;}), gb=S.gudang.find(function(z){return z.id===b.gudangId;}); return nat((ga&&ga.nama)||'',(gb&&gb.nama)||'')||nat(a.nama,b.nama); });
+    if(!rs.length) h+='<div class="empty-state" style="padding:16px"><i class="ti ti-columns"></i>Belum ada rak.</div>';
+    else {
+      h+='<div class="table-wrap"><table><thead><tr><th>Gudang</th><th>Nama rak</th><th>Jumlah level</th><th>Peruntukan</th><th>Status</th><th></th></tr></thead><tbody>';
+      rs.forEach(function(r){
+        var g=S.gudang.find(function(z){return z.id===r.gudangId;})||{nama:'?',peruntukan:''}; var pk=rakDipakai(r.id);
+        h+='<tr><td>'+esc(g.nama)+'</td><td><strong>'+esc(r.nama)+'</strong></td><td>'+r.jmlLevel+' level</td><td style="font-size:11px">'+esc(PER[g.peruntukan]||'')+'</td>'+
+          '<td>'+(r.aktif===false?'<span class="badge b-gray">Nonaktif</span>':'<span class="badge b-green">Aktif</span>')+(pk?' <span class="badge b-amber">Dipakai</span>':'')+'</td>'+
+          '<td style="white-space:nowrap"><button class="icn-btn" title="Edit" onclick="SgcGudang.formRak(&quot;'+r.id+'&quot;)"><i class="ti ti-edit"></i></button>'+
+          '<button class="icn-btn" title="'+(r.aktif===false?'Aktifkan':'Nonaktifkan')+'" onclick="SgcGudang.toggleRak(&quot;'+r.id+'&quot;)"><i class="ti ti-'+(r.aktif===false?'player-play':'player-pause')+'"></i></button>'+
+          (!pk?'<button class="icn-btn" title="Hapus" onclick="SgcGudang.hapusRak(&quot;'+r.id+'&quot;)"><i class="ti ti-trash"></i></button>':'')+'</td></tr>';
+      });
+      h+='</tbody></table></div><div style="font-size:10px;color:var(--text-muted);margin-top:8px">Rak yang sudah dipakai tidak bisa dihapus atau diganti nama, hanya dinonaktifkan. Jumlah level boleh ditambah.</div>';
+    }
+    h+='</div></div>';
+    host.innerHTML=h;
+  }
+  function setWarn(v){ var n=parseInt(v); if(!(n>0)) return; S.cfg.warnHari=n; simpanCfg(); }
+
+  function formGudang(id){
+    var g=id?S.gudang.find(function(z){return z.id===id;}):null;
+    el('gf-id').value=id||''; el('gf-nama').value=g?g.nama:'';
+    el('gf-per').innerHTML='<option value="">— Pilih peruntukan —</option>'+Object.keys(PER).map(function(k){ return '<option value="'+k+'"'+(g&&g.peruntukan===k?' selected':'')+'>'+esc(PER[k])+'</option>'; }).join('');
+    var pakai=g&&gudangDipakai(g.id); el('gf-nama').disabled=!!pakai; el('gf-per').disabled=!!pakai;
+    el('gf-note').style.display=pakai?'':'none';
+    el('gf-title').textContent=g?'Edit gudang':'Tambah gudang'; openModal('modal-gudang-form');
+  }
+  function simpanGudangForm(){
+    var id=el('gf-id').value; var nama=(el('gf-nama').value||'').trim(), per=el('gf-per').value;
+    if(!nama){ alert('Nama gudang wajib diisi.'); return; } if(!per){ alert('Pilih peruntukan gudang.'); return; }
+    if(gudangAktif().some(function(g){ return g.id!==id && g.nama.toLowerCase()===nama.toLowerCase(); })){ alert('Nama gudang sudah ada.'); return; }
+    var g=id?S.gudang.find(function(z){return z.id===id;}):null;
+    if(g){ g.nama=nama; g.peruntukan=per; } else { g={id:uid('G'),nama:nama,peruntukan:per,aktif:true,dibuatPada:new Date().toISOString()}; S.gudang.push(g); }
+    simpanG(g); closeModal('modal-gudang-form'); renderSetting(); segarkanSelect();
+  }
+  function toggleGudang(id){ var g=S.gudang.find(function(z){return z.id===id;}); if(!g) return; g.aktif=(g.aktif===false); simpanG(g); renderSetting(); segarkanSelect(); }
+  function hapusGudang(id){
+    var g=S.gudang.find(function(z){return z.id===id;}); if(!g) return;
+    if(rakAda().some(function(r){return r.gudangId===id;})){ alert('Gudang masih punya rak. Hapus rak dulu atau nonaktifkan gudang.'); return; }
+    if(!confirm('Hapus gudang "'+g.nama+'"?')) return; g.hapus=true; simpanG(g); renderSetting();
+  }
+  function formRak(id){
+    var r=id?S.rak.find(function(z){return z.id===id;}):null;
+    el('rf-id').value=id||''; el('rf-nama').value=r?r.nama:''; el('rf-level').value=r?r.jmlLevel:3;
+    el('rf-gudang').innerHTML=gudangAktif().filter(function(g){return g.aktif!==false||(r&&r.gudangId===g.id);}).sort(function(a,b){return nat(a.nama,b.nama);}).map(function(g){ return '<option value="'+g.id+'"'+(r&&r.gudangId===g.id?' selected':'')+'>'+esc(g.nama)+' — '+esc(PER[g.peruntukan]||'')+'</option>'; }).join('');
+    var pk=r&&rakDipakai(r.id); el('rf-nama').disabled=!!pk; el('rf-gudang').disabled=!!pk; el('rf-level').min=r?r.jmlLevel:1;
+    el('rf-note').style.display=pk?'':'none'; el('rf-title').textContent=r?'Edit rak':'Tambah rak'; openModal('modal-rak-form');
+  }
+  function simpanRakForm(){
+    var id=el('rf-id').value; var nama=(el('rf-nama').value||'').trim(), gid=el('rf-gudang').value, lv=parseInt(el('rf-level').value);
+    if(!gid){ alert('Pilih gudang.'); return; } if(!nama){ alert('Nama rak wajib diisi.'); return; }
+    if(!(lv>=1&&lv<=30)){ alert('Jumlah level 1 sampai 30.'); return; }
+    if(rakAda().some(function(r){ return r.id!==id && r.gudangId===gid && r.nama.toLowerCase()===nama.toLowerCase(); })){ alert('Nama rak sudah ada di gudang ini.'); return; }
+    var r=id?S.rak.find(function(z){return z.id===id;}):null;
+    if(r){ if(lv<r.jmlLevel&&rakDipakai(r.id)){ alert('Rak sudah dipakai, jumlah level tidak boleh dikurangi.'); return; } r.nama=nama; r.gudangId=gid; r.jmlLevel=lv; }
+    else { r={id:uid('R'),gudangId:gid,nama:nama,jmlLevel:lv,aktif:true,dibuatPada:new Date().toISOString()}; S.rak.push(r); }
+    simpanR(r); closeModal('modal-rak-form'); renderSetting(); segarkanSelect();
+  }
+  function toggleRak(id){ var r=S.rak.find(function(z){return z.id===id;}); if(!r) return; r.aktif=(r.aktif===false); simpanR(r); renderSetting(); segarkanSelect(); }
+  function hapusRak(id){
+    var r=S.rak.find(function(z){return z.id===id;}); if(!r) return;
+    if(rakDipakai(id)){ alert('Rak sudah dipakai, hanya bisa dinonaktifkan.'); return; }
+    if(!confirm('Hapus rak "'+r.nama+'"?')) return; r.hapus=true; simpanR(r); renderSetting();
+  }
+
+  /* ───────── Aktivasi mode ───────── */
+  var akRows=[];
+  function bukaAktifkan(){
+    if(!owner()){ alert('Hanya Owner.'); return; } if(aktif()) return;
+    var hit=sgcHitungPenggunaanBahan(); akRows=[];
+    Object.keys(hit.data).forEach(function(k){ var h=hit.data[k]; akRows.push({kode:k,b:h.b,sisa:h.sisa,gudang:0}); });
+    akRows.sort(function(a,b){return nat(a.b.nama,b.b.nama);});
+    var h='';
+    akRows.forEach(function(r,i){
+      var ada=r.sisa>0.0001;
+      h+='<tr><td><code>'+esc(r.kode)+'</code></td><td>'+esc(r.b.nama)+'</td><td style="text-align:right">'+pgFmt(r.sisa)+' '+esc(r.b.sat)+'</td>'+
+        '<td>'+(ada?'<input type="number" min="0" max="'+r.sisa+'" step="any" value="0" style="width:90px;padding:4px 6px;border:.5px solid var(--border-strong);border-radius:5px;font-size:11px" oninput="SgcGudang.akInput('+i+',this)">':'<span style="color:var(--text-muted)">—</span>')+'</td>'+
+        '<td style="text-align:right" id="ak-w-'+i+'">'+pgFmt(r.sisa)+'</td></tr>';
+    });
+    el('ak-tbody').innerHTML=h||'<tr><td colspan="5"><div class="empty-state">Belum ada bahan baku</div></td></tr>';
+    el('ak-cb').checked=false; openModal('modal-aktifkan');
+  }
+  function akInput(i,inp){
+    var r=akRows[i]; var v=parseFloat(inp.value)||0; if(v<0)v=0; if(v>r.sisa)v=r.sisa; r.gudang=v; el('ak-w-'+i).textContent=pgFmt(r.sisa-v);
+  }
+  function konfirmasiAktif(){
+    if(!el('ak-cb').checked){ alert('Centang pernyataan persetujuan terlebih dahulu.'); return; }
+    if(!confirm('Aktifkan Mode Gudang & Wadah sekarang? Tindakan ini tidak dapat dibatalkan.')) return;
+    var awal={}; akRows.forEach(function(r){ var g=r.sisa>0?Math.min(Math.max(r.gudang,0),r.sisa):0; awal[r.kode]={gudang:g,wadah:r.sisa-g}; });
+    S.cfg.mode='gudang'; S.cfg.aktifPada=new Date().toISOString(); S.cfg.aktifOleh=oleh()||'Owner';
+    S.cfg.pembelianSebelum=(window.pembelianData||[]).map(function(x){return x.id;}).filter(Boolean);
+    S.cfg.eksekusiSebelum=(window.eksekusiData||[]).map(function(x){return x.noDok;}).filter(Boolean);
+    S.cfg.awal=awal; simpanCfg(); closeModal('modal-aktifkan'); renderSetting();
+    try{ aturTampilan(); }catch(e){}
+    alert('Mode Gudang & Wadah aktif. Mulai sekarang pembelian wajib berexpired dan bahan dipindah ke wadah lewat menu Buka Segel & Wadah.');
+  }
+  function aturTampilan(){
+    var n=el('nav-setting'); if(n) n.style.display=owner()?'':'none';
+    var lbl=el('beli-exp-h'); if(lbl) lbl.textContent=aktif()?'Expired *':'Expired';
+  }
+
+  /* ───────── Cloud ───────── */
+  function mergeId(remote,local){ var m={}; (remote||[]).forEach(function(x){ if(x&&x.id) m[x.id]=x; }); (local||[]).forEach(function(x){ if(x&&x.id&&!(x.id in m)) m[x.id]=x; }); return Object.keys(m).map(function(k){return m[k];}); }
+  function dariCloud(cfgArr,gArr,rArr,bArr){
+    var c=(cfgArr||[]).find(function(d){return d&&d.id==='main';});
+    if(c && (!S.cfg.diubahPada || String(c.diubahPada||'')>=String(S.cfg.diubahPada||''))){ S.cfg=c; lsSet(LS_CFG,S.cfg); }
+    if((gArr||[]).length){ S.gudang=mergeId(gArr,S.gudang); lsSet(LS_GUD,S.gudang); }
+    if((rArr||[]).length){ S.rak=mergeId(rArr,S.rak); lsSet(LS_RAK,S.rak); }
+    if((bArr||[]).length){ S.buka=mergeId(bArr,S.buka); lsSet(LS_BUKA,S.buka); }
+    try{ aturTampilan(); renderGudang(); renderSetting(); }catch(e){}
+  }
+
+  /* ═════════ PENCARIAN RESEP (rencana produksi) ═════════ */
+  var pp={idx:[],aktif:-1};
+  function ppFilter(){
+    var q=(el('pp-cari').value||'').toLowerCase().trim(); var tok=q?q.split(/\s+/):[];
+    pp.idx=[]; (window.resepData||[]).forEach(function(r,i){ var t=(String(r.nama||'')+' '+String(r.sku||'')).toLowerCase(); if(tok.every(function(w){return t.indexOf(w)>=0;})) pp.idx.push(i); });
+    pp.aktif=pp.idx.length?0:-1; ppRender();
+  }
+  function ppRender(){
+    var box=el('pp-list'); var rs=window.resepData||[];
+    if(!rs.length){ box.innerHTML='<div style="padding:14px;font-size:12px;color:var(--text-muted)">Belum ada resep tersedia</div>'; return; }
+    if(!pp.idx.length){ box.innerHTML='<div style="padding:14px;font-size:12px;color:var(--text-muted)">Tidak ada resep yang cocok</div>'; return; }
+    var sel=el('pp-produk').value;
+    box.innerHTML=pp.idx.map(function(i,n){ var r=rs[i]; var on=(String(i)===sel), fo=(n===pp.aktif);
+      return '<div data-i="'+i+'" onclick="SgcGudang.ppPilih('+i+')" style="padding:8px 11px;cursor:pointer;display:flex;justify-content:space-between;gap:8px;align-items:center;border-bottom:.5px solid var(--border);'+(on?'background:var(--brand-light,#E8F5E9);':(fo?'background:var(--surface-1);':''))+'">'+
+        '<span style="font-size:12px">'+esc(r.nama)+'</span><span style="display:flex;gap:6px;align-items:center"><code style="font-size:10px">'+esc(r.sku)+'</code>'+(on?'<i class="ti ti-check" style="color:var(--brand)"></i>':'')+'</span></div>'; }).join('');
+    var f=box.querySelector('[data-i]'); 
+    if(pp.aktif>=0){ var node=box.children[pp.aktif]; if(node&&node.scrollIntoView) node.scrollIntoView({block:'nearest'}); }
+  }
+  function ppPilih(i){ el('pp-produk').value=i; var r=(window.resepData||[])[i]; el('pp-terpilih').innerHTML=r?'Dipilih: <strong>'+esc(r.nama)+'</strong> <code style="font-size:10px">'+esc(r.sku)+'</code>':''; ppRender(); }
+  function ppKey(ev){
+    if(ev.key==='ArrowDown'){ ev.preventDefault(); if(pp.idx.length){ pp.aktif=Math.min(pp.aktif+1,pp.idx.length-1); ppRender(); } }
+    else if(ev.key==='ArrowUp'){ ev.preventDefault(); if(pp.idx.length){ pp.aktif=Math.max(pp.aktif-1,0); ppRender(); } }
+    else if(ev.key==='Enter'){ ev.preventDefault(); if(pp.aktif>=0){ var i=pp.idx[pp.aktif]; if(el('pp-produk').value===String(i)){ lanjutkanPilihProduk(); } else { ppPilih(i); } } }
+  }
+  function ppBuka(){
+    el('pp-cari').value=''; el('pp-produk').value=''; el('pp-terpilih').innerHTML=''; ppFilter();
+    openModal('modal-pilih-produk'); setTimeout(function(){ try{ el('pp-cari').focus(); }catch(e){} },120);
+  }
+
+  /* ═════════ PENGGUNAAN BAHAN BAKU: tabel + nilai rupiah ═════════ */
+  function renderPenggunaanBaru(){
+    var tbody=el('pg-tbody'); if(!tbody) return;
+    try{ sgcBekukanSemuaPemakaian(); }catch(e){}
+    var hit=sgcHitungPenggunaanBahan({bekukan:true});
+    var ci=el('pg-cutoff'); if(ci && ci.value!==hit.cutoff) ci.value=hit.cutoff;
+    var split=aktif()?hitungSplit(hit):null;
+    var q=(el('pg-search').value||'').toLowerCase();
+    var all=Object.keys(hit.data).map(function(k){return hit.data[k];});
+    var rows=all.filter(function(h){ return !q||String(h.b.kode).toLowerCase().includes(q)||String(h.b.nama).toLowerCase().includes(q); });
+    var minus=all.filter(function(h){return h.sisa<-0.0001;}).length;
+    var colspan=aktif()?12:10;
+    el('pg-thead').innerHTML='<tr><th>Kode</th><th>Nama Bahan</th><th>Satuan</th>'+
+      '<th style="text-align:right">Saldo Awal</th><th style="text-align:right">+ Pembelian</th><th style="text-align:right">− Pemakaian</th><th style="text-align:right">Sisa</th>'+
+      (aktif()?'<th style="text-align:right">Gudang (segel)</th><th style="text-align:right">Rak dapur</th>':'')+
+      '<th style="text-align:right">Nilai Pemakaian (Rp)</th><th style="text-align:right">Nilai Sisa (Rp)</th><th>Status</th><th></th></tr>';
+    var html=''; if(!rows.length) html='<tr><td colspan="'+(colspan+1)+'"><div class="empty-state"><i class="ti ti-search"></i>Belum ada bahan baku</div></td></tr>';
+    rows.forEach(function(h){
+      var neg=h.sisa<-0.0001, sp=split&&split[h.b.kode];
+      html+='<tr><td><code>'+esc(h.b.kode)+'</code></td><td>'+esc(h.b.nama)+'</td><td>'+esc(h.b.sat)+'</td>'+
+        '<td style="text-align:right">'+pgFmt(h.awal)+'</td>'+
+        '<td style="text-align:right;color:#1B5E20">'+(h.masuk?'+ '+pgFmt(h.masuk):'—')+'</td>'+
+        '<td style="text-align:right;color:#B71C1C">'+(h.keluar?'− '+pgFmt(h.keluar):'—')+'</td>'+
+        '<td style="text-align:right;font-weight:600;'+(neg?'color:#B71C1C':'')+'">'+pgFmt(h.sisa)+'</td>'+
+        (sp?'<td style="text-align:right">'+pgFmt(sp.gudang)+'</td><td style="text-align:right;'+(sp.wadah<-0.0001?'color:#B71C1C;font-weight:600':'')+'">'+pgFmt(sp.wadah)+'</td>':'')+
+        '<td style="text-align:right">'+(h.nilaiKeluar?fmt(h.nilaiKeluar):'—')+'</td>'+
+        '<td style="text-align:right;'+(h.nilaiSisa<-0.5?'color:#B71C1C':'')+'">'+fmt(h.nilaiSisa)+'</td>'+
+        '<td>'+(neg?'<span class="badge b-red">Minus</span>':'<span class="badge b-green">Normal</span>')+'</td>'+
+        '<td><button class="btn sm" onclick="bukaRincianPenggunaan(&quot;'+esc(h.b.kode)+'&quot;)"><i class="ti ti-list-details" aria-hidden="true"></i>Rincian</button></td></tr>';
+    });
+    tbody.innerHTML=html;
+    var tPakai=0,tSisa=0,tBeli=0; all.forEach(function(h){ tPakai+=h.nilaiKeluar||0; tSisa+=h.nilaiSisa||0; tBeli+=h.nilaiMasuk||0; });
+    el('pg-ringkas').innerHTML='<div style="display:flex;gap:10px;flex-wrap:wrap;margin:0 0 12px">'+
+      '<div class="metric"><div class="metric-lbl">Total nilai pemakaian</div><div class="metric-val" style="font-size:18px">'+fmt(tPakai)+'</div><div class="metric-sub">bahan baku yang sudah terpakai produksi</div></div>'+
+      '<div class="metric"><div class="metric-lbl">Total nilai pembelian</div><div class="metric-val" style="font-size:18px">'+fmt(tBeli)+'</div><div class="metric-sub">sejak tanggal acuan</div></div>'+
+      '<div class="metric ok"><div class="metric-lbl">Nilai stok akhir</div><div class="metric-val" style="font-size:18px">'+fmt(tSisa)+'</div><div class="metric-sub">saldo awal + pembelian − pemakaian</div></div></div>'+
+      '<div style="font-size:10px;color:var(--text-muted);margin:-4px 0 10px;line-height:1.6">Nilai memakai <strong>rata-rata bergerak</strong>: harga rata-rata dihitung ulang setiap pembelian, pemakaian dinilai pada harga rata-rata saat produksi dan nilainya dibekukan. Saldo awal dinilai dengan harga HPP bahan.</div>';
+    var al='';
+    if(minus) al+='<div class="alert-box danger"><i class="ti ti-alert-triangle" aria-hidden="true"></i><div><strong>'+minus+' bahan</strong> bersaldo minus. Biasanya karena pembelian belum dicatat atau stok acuan di Bahan Baku belum diisi.</div></div>';
+    if(hit.tidakTerhitung.length) al+='<div class="alert-box danger"><i class="ti ti-info-circle" aria-hidden="true"></i><div><strong>'+hit.tidakTerhitung.length+' pemakaian tidak terhitung:</strong> '+esc(hit.tidakTerhitung.slice(0,5).join('; '))+(hit.tidakTerhitung.length>5?' …':'')+'</div></div>';
+    if(aktif()){ var ex=kumpulExpired(split); if(ex.lewat.length) al+='<div class="alert-box danger"><i class="ti ti-calendar-x"></i><div><strong>'+ex.lewat.length+' stok sudah expired:</strong> '+daftarNama(ex.lewat)+'</div></div>'; }
+    el('pg-alerts').innerHTML=al;
+  }
+
+  function bukaRincianBaru(kode){
+    var hit=sgcHitungPenggunaanBahan(); var h=hit.data[kode]; if(!h) return;
+    el('pgd-title').textContent='Rincian — '+h.b.kode+' • '+h.b.nama+' ('+h.b.sat+')';
+    var th='style="text-align:right;padding:5px 8px"', td='padding:5px 8px;border-top:.5px solid var(--border)';
+    var html='<table style="width:100%;font-size:11px;border-collapse:collapse"><thead><tr>'+
+      '<th style="text-align:left;padding:5px 8px">Tanggal</th><th style="text-align:left;padding:5px 8px">Keterangan</th>'+
+      '<th '+th+'>Masuk</th><th '+th+'>Keluar</th><th '+th+'>Saldo</th><th '+th+'>Nilai (Rp)</th><th '+th+'>Saldo nilai (Rp)</th></tr></thead><tbody>'+
+      '<tr style="background:var(--surface-1)"><td style="padding:5px 8px">—</td><td style="padding:5px 8px">Saldo awal (Stok acuan Bahan Baku)</td><td></td><td></td><td style="text-align:right;padding:5px 8px;font-weight:600">'+pgFmt(h.awal)+'</td><td></td><td style="text-align:right;padding:5px 8px">'+fmt(h.nilaiAwal||0)+'</td></tr>';
+    h.tx.forEach(function(t){
+      html+='<tr><td style="'+td+'">'+esc(t.tgl?fmtDate(t.tgl):'—')+'</td><td style="'+td+'">'+esc(t.ref)+(t.exp?' <span style="color:var(--text-muted)">• exp '+esc(fmtDate(t.exp))+'</span>':'')+'</td>'+
+        '<td style="text-align:right;'+td+';color:#1B5E20">'+(t.jenis==='masuk'?pgFmt(t.qty):'')+'</td>'+
+        '<td style="text-align:right;'+td+';color:#B71C1C">'+(t.jenis==='keluar'?pgFmt(t.qty):'')+'</td>'+
+        '<td style="text-align:right;'+td+';font-weight:600;'+(t.saldo<-0.0001?'color:#B71C1C':'')+'">'+pgFmt(t.saldo)+'</td>'+
+        '<td style="text-align:right;'+td+'">'+(t.nilai!=null?fmt(t.nilai):'')+'</td>'+
+        '<td style="text-align:right;'+td+'">'+(t.saldoNilai!=null?fmt(t.saldoNilai):'')+'</td></tr>';
+    });
+    if(!h.tx.length) html+='<tr><td colspan="7" style="padding:12px;text-align:center;color:var(--text-muted)">Belum ada pembelian atau pemakaian.</td></tr>';
+    html+='</tbody></table>';
+    el('pgd-body').innerHTML=html; openModal('modal-penggunaan-detail');
+  }
+
+  /* ═════════ CETAK PDF ═════════ */
+  function bukaCetak(doc){
+    var win=window.open('','_blank','width=1000,height=900');
+    if(!win){ alert('Popup diblokir browser. Izinkan popup untuk halaman ini lalu coba lagi.'); return false; }
+    win.document.write(doc); win.document.close(); return true;
+  }
+  function waktuCetak(){ return new Date().toLocaleString('id-ID',{day:'2-digit',month:'long',year:'numeric',hour:'2-digit',minute:'2-digit'}); }
+  function bukaPdfModal(){
+    var w=el('pgpdf-lokasi-wrap'); if(w) w.style.display=aktif()?'':'none';
+    openModal('modal-penggunaan-pdf');
+  }
+  function cetakOpname(){
+    var mode=(document.querySelector('input[name="pgpdf-group"]:checked')||{}).value||'nama';
+    var lok=aktif()?((document.querySelector('input[name="pgpdf-lokasi"]:checked')||{}).value||'total'):'total';
+    var fisik=!!(el('pgpdf-fisik')||{}).checked;
+    var hit=sgcHitungPenggunaanBahan(); var split=aktif()?hitungSplit(hit):null; var rows=[];
+    Object.keys(hit.data).forEach(function(k){
+      var h=hit.data[k], b=h.b;
+      if(lok==='gudang'){ split[k].lots.forEach(function(l){ if(Math.abs(l.sisa)>0.0001) rows.push({b:b,rak:rakBahan(b),exp:l.exp,sisa:l.sisa}); }); }
+      else if(lok==='wadah'){
+        var jml=0; split[k].wadahEntries.forEach(function(e){ jml+=e.sisa; if(Math.abs(e.sisa)>0.0001) rows.push({b:b,rak:e.rak||rakDapurBahan(b),exp:e.exp,sisa:e.sisa}); });
+        var bd=split[k].wadah-jml; if(Math.abs(bd)>0.0001) rows.push({b:b,rak:rakDapurBahan(b),exp:'',sisa:bd});
+      } else if(Math.abs(h.sisa)>0.0001) rows.push({b:b,rak:rakBahan(b),exp:'',sisa:h.sisa});
+    });
+    if(!rows.length){ alert('Tidak ada bahan baku dengan jumlah (positif/negatif) untuk dicetak.'); return; }
+    var pakaiExp=(lok!=='total');
+    var cmpNama=function(a,b){ return nat(a.b.nama||'',b.b.nama||'')||String(a.exp||'~').localeCompare(String(b.exp||'~')); };
+    var jmlMinus=rows.filter(function(r){return r.sisa<-0.0001;}).length;
+    var kolSpan=5+(pakaiExp?1:0)+(fisik?2:0), no=0;
+    function baris(r){
+      no++; var neg=r.sisa<-0.0001; var s=r.exp?statusExp(r.exp):null;
+      return '<tr><td class="c">'+no+'</td><td><code>'+esc(r.b.kode)+'</code></td><td>'+esc(r.b.nama)+'</td><td class="c">'+esc(r.rak||'—')+'</td>'+
+        (pakaiExp?'<td class="c">'+(r.exp?esc(fmtDate(r.exp)):'—')+'</td>':'')+'<td class="c">'+esc(r.b.sat)+'</td>'+
+        '<td class="r'+(neg?' neg':'')+'">'+pgFmt(r.sisa)+'</td>'+(fisik?'<td class="box"></td><td class="box"></td>':'')+'</tr>';
+    }
+    var body='';
+    if(mode==='rak'){
+      var grup={}; rows.forEach(function(r){ var k=(r.rak||'').trim()||'\u0000'; (grup[k]=grup[k]||[]).push(r); });
+      Object.keys(grup).sort(function(a,b){ if(a==='\u0000')return 1; if(b==='\u0000')return -1; return nat(a,b); }).forEach(function(k){
+        body+='<tr class="grp"><td colspan="'+(kolSpan+1)+'">'+(k==='\u0000'?'Tanpa rak':esc(k))+' — '+grup[k].length+' baris</td></tr>';
+        grup[k].sort(cmpNama).forEach(function(r){ body+=baris(r); });
+      });
+    } else rows.sort(cmpNama).forEach(function(r){ body+=baris(r); });
+    var lokTxt=lok==='gudang'?'Gudang (segel) per lot':lok==='wadah'?'Rak dapur (wadah)':(aktif()?'Total gudang + dapur':'Semua stok');
+    var acuan=hit.cutoff?('Transaksi dihitung mulai '+fmtDate(hit.cutoff)):'Semua transaksi dihitung';
+    var doc='<!DOCTYPE html><html><head><meta charset="utf-8"><title>Stok Opname Bahan Baku — '+esc(waktuCetak())+'</title><style>'+
+      'body{font-family:system-ui,Arial,sans-serif;font-size:11px;color:#1C1C1A;margin:14px}h1{font-size:16px;margin:0 0 2px}.sub{font-size:11px;color:#555;margin-bottom:8px;line-height:1.6}'+
+      '.ring{display:flex;gap:18px;margin:8px 0 10px;font-size:11px}.ring b{font-size:13px}table{width:100%;border-collapse:collapse}thead{display:table-header-group}tr{page-break-inside:avoid}'+
+      'th{background:#F0EDE8;text-align:left;padding:5px 6px;border:.5px solid #999;font-size:10px}td{padding:5px 6px;border:.5px solid #bbb}td.c{text-align:center}td.r{text-align:right;font-weight:600}'+
+      'td.neg{color:#C62828}td.box{width:70px}tr.grp td{background:#E8EAF6;font-weight:700;border-color:#999}code{font-family:monospace;font-size:10px}.foot{margin-top:10px;font-size:9px;color:#666}@media print{@page{size:A4;margin:1cm}}'+
+      '</style></head><body><h1>Daftar Stok Opname Bahan Baku — SASAGU</h1>'+
+      '<div class="sub">Dicetak: '+esc(waktuCetak())+' oleh '+esc(oleh()||'Owner')+'<br>'+esc(acuan)+' • Lokasi: '+esc(lokTxt)+' • Pengelompokan: '+(mode==='rak'?'per rak':'abjad nama bahan')+'</div>'+
+      '<div class="ring"><div>Jumlah baris<br><b>'+rows.length+'</b></div><div>Baris minus<br><b style="color:#C62828">'+jmlMinus+'</b></div></div>'+
+      '<table><thead><tr><th style="width:28px">No</th><th>Kode</th><th>Nama Bahan</th><th>Rak</th>'+(pakaiExp?'<th>Expired</th>':'')+'<th>Satuan</th><th style="text-align:right">Sisa sistem</th>'+(fisik?'<th>Stok fisik</th><th>Selisih</th>':'')+'</tr></thead><tbody>'+body+'</tbody></table>'+
+      '<div class="foot">Dokumen ini untuk hitung fisik (stok opname) dan tidak memuat nilai rupiah. Angka merah = saldo minus.</div>'+
+      '<script>window.onload=function(){setTimeout(function(){window.print();},200);};<\/script></body></html>';
+    if(bukaCetak(doc)) closeModal('modal-penggunaan-pdf');
+  }
+
+  function cetakAudit(){
+    if(!owner()){ alert('PDF Audit Keuangan hanya untuk Owner.'); return; }
+    try{ sgcBekukanSemuaPemakaian(); }catch(e){}
+    var hit=sgcHitungPenggunaanBahan({bekukan:true}); var split=aktif()?hitungSplit(hit):null;
+    var list=Object.keys(hit.data).map(function(k){return hit.data[k];}).filter(function(h){
+      return Math.abs(h.awal)>0.0001||h.masuk||h.keluar||Math.abs(h.nilaiSisa||0)>0.5; }).sort(function(a,b){ return nat(a.b.nama,b.b.nama); });
+    if(!list.length){ alert('Belum ada data untuk dicetak.'); return; }
+    var T={awal:0,beli:0,pakai:0,sisa:0}, no=0, body='';
+    list.forEach(function(h){
+      no++; var sp=split&&split[h.b.kode]; T.awal+=h.nilaiAwal||0; T.beli+=h.nilaiMasuk||0; T.pakai+=h.nilaiKeluar||0; T.sisa+=h.nilaiSisa||0;
+      body+='<tr><td class="c">'+no+'</td><td><code>'+esc(h.b.kode)+'</code></td><td>'+esc(h.b.nama)+'</td><td class="c">'+esc(h.b.sat)+'</td>'+
+        '<td class="r">'+pgFmt(h.awal)+'</td><td class="r">'+pgFmt(h.masuk)+'</td><td class="r">'+pgFmt(h.keluar)+'</td><td class="r'+(h.sisa<-0.0001?' neg':'')+'">'+pgFmt(h.sisa)+'</td>'+
+        (sp?'<td class="r">'+pgFmt(sp.gudang)+'</td><td class="r">'+pgFmt(sp.wadah)+'</td>':'')+
+        '<td class="r">'+fmt(h.hargaRata||0)+'</td><td class="r">'+fmt(h.nilaiAwal||0)+'</td><td class="r">'+fmt(h.nilaiMasuk||0)+'</td><td class="r">'+fmt(h.nilaiKeluar||0)+'</td><td class="r'+((h.nilaiSisa||0)<-0.5?' neg':'')+'">'+fmt(h.nilaiSisa||0)+'</td></tr>';
+    });
+    var kosongKol=aktif()?10:8;
+    body+='<tr class="tot"><td colspan="'+(aktif()?11:9)+'" style="text-align:right">TOTAL</td><td class="r">'+fmt(T.awal)+'</td><td class="r">'+fmt(T.beli)+'</td><td class="r">'+fmt(T.pakai)+'</td><td class="r">'+fmt(T.sisa)+'</td></tr>';
+    var acuan=hit.cutoff?('Transaksi dihitung mulai '+fmtDate(hit.cutoff)):'Semua transaksi dihitung';
+    var doc='<!DOCTYPE html><html><head><meta charset="utf-8"><title>Audit Keuangan Bahan Baku — '+esc(waktuCetak())+'</title><style>'+
+      'body{font-family:system-ui,Arial,sans-serif;font-size:10px;color:#1C1C1A;margin:12px}h1{font-size:16px;margin:0 0 2px}.sub{font-size:10.5px;color:#555;margin-bottom:8px;line-height:1.6}'+
+      '.ring{display:flex;gap:26px;margin:8px 0 10px}.ring div{font-size:10.5px}.ring b{font-size:14px;display:block}'+
+      'table{width:100%;border-collapse:collapse}thead{display:table-header-group}tr{page-break-inside:avoid}'+
+      'th{background:#F0EDE8;text-align:center;padding:4px 5px;border:.5px solid #999;font-size:9px}td{padding:4px 5px;border:.5px solid #bbb;font-size:9.5px}td.c{text-align:center}td.r{text-align:right;white-space:nowrap}td.neg{color:#C62828}'+
+      'tr.tot td{background:#E8EAF6;font-weight:700;border-color:#999}code{font-family:monospace;font-size:9px}.foot{margin-top:10px;font-size:9px;color:#555;line-height:1.6}'+
+      '.ttd{display:flex;gap:40px;margin-top:26px;font-size:10px}.ttd div{width:180px;text-align:center}.ttd .ln{border-top:.5px solid #333;margin-top:46px;padding-top:3px}'+
+      '@media print{@page{size:A4 landscape;margin:1cm}}</style></head><body>'+
+      '<h1>Laporan Audit Keuangan — Penggunaan Bahan Baku</h1>'+
+      '<div class="sub">SASAGU • Dicetak: '+esc(waktuCetak())+' oleh '+esc(oleh()||'Owner')+'<br>'+esc(acuan)+' • Metode nilai persediaan: rata-rata bergerak (moving average)</div>'+
+      '<div class="ring"><div>Total nilai pemakaian<b>'+fmt(T.pakai)+'</b></div><div>Total nilai pembelian<b>'+fmt(T.beli)+'</b></div><div>Nilai stok akhir<b>'+fmt(T.sisa)+'</b></div><div>Jumlah bahan<b>'+list.length+'</b></div></div>'+
+      '<table><thead><tr><th rowspan="2">No</th><th rowspan="2">Kode</th><th rowspan="2">Nama Bahan</th><th rowspan="2">Sat</th><th colspan="'+(aktif()?6:4)+'">Jumlah</th><th rowspan="2">Harga rata-rata<br>(Rp/sat)</th><th colspan="4">Nilai (Rp)</th></tr>'+
+      '<tr><th>Saldo awal</th><th>+ Pembelian</th><th>− Pemakaian</th><th>Sisa</th>'+(aktif()?'<th>Gudang</th><th>Dapur</th>':'')+'<th>Saldo awal</th><th>Pembelian</th><th>Pemakaian</th><th>Stok akhir</th></tr></thead><tbody>'+body+'</tbody></table>'+
+      '<div class="foot"><strong>Cara hitung:</strong> saldo awal dinilai dengan harga HPP bahan. Tiap pembelian menghitung ulang harga rata-rata = (nilai stok + nilai pembelian) ÷ (jumlah stok + jumlah pembelian). Pemakaian produksi dinilai pada harga rata-rata saat produksi dieksekusi dan nilainya dibekukan. Nilai stok akhir = nilai saldo awal + nilai pembelian − nilai pemakaian. Pemindahan gudang ke wadah dapur tidak mengubah nilai.</div>'+
+      '<div class="ttd"><div><div class="ln">Dibuat oleh</div></div><div><div class="ln">Diperiksa</div></div><div><div class="ln">Disetujui (Owner)</div></div></div>'+
+      '<script>window.onload=function(){setTimeout(function(){window.print();},200);};<\/script></body></html>';
+    bukaCetak(doc);
+  }
+
+  /* ═════════ Peringatan stok wadah di form rencana produksi ═════════ */
+  function peringatanRencana(){
+    var host=el('mk-konversi-table'); if(!host||!aktif()) return;
+    var ridx=parseInt(el('mk-ridx').value), qty=parseInt(el('mk-qty').value)||1; var r=(window.resepData||[])[ridx]; if(!r||!Array.isArray(r.bahan)) return;
+    var split; try{ split=hitungSplit(); }catch(e){ return; }
+    var kurang=[];
+    r.bahan.forEach(function(item){
+      var b=getBahan(item.kode); if(!b||!split[item.kode]) return;
+      var need=sgcKonversiQty((parseFloat(item.jumlah)||0)*qty,item.sat||b.sat,b.sat), ada=split[item.kode].wadah;
+      if(ada<need-0.0001) kurang.push({b:b,k:need-Math.max(ada,0),g:split[item.kode].gudang});
+    });
+    if(!kurang.length) return;
+    host.insertAdjacentHTML('beforeend','<div class="alert-box warn" style="margin-top:8px"><i class="ti ti-alert-triangle" aria-hidden="true"></i><div><strong>Stok di rak dapur kurang untuk '+kurang.length+' bahan:</strong> '+
+      kurang.slice(0,8).map(function(x){ return '<code>'+esc(x.b.kode)+'</code> (kurang '+pgFmt(x.k)+' '+esc(x.b.sat)+')'; }).join(', ')+(kurang.length>8?' …':'')+
+      '. Buka segel dulu di menu <strong>Buka Segel &amp; Wadah</strong>. Rencana tetap bisa dibuat.</div></div>');
+  }
+
+  return {
+    PER:PER, S:S, aktif:aktif, owner:owner, daftarLokasi:daftarLokasi, labelLokasi:labelLokasi, isiSelect:isiSelect, segarkanSelect:segarkanSelect, adaRak:adaRak,
+    isiDropdownBahan:isiDropdownBahan, bacaRakBahan:bacaRakBahan, rakBahan:rakBahan, rakDapurBahan:rakDapurBahan,
+    hitungSplit:hitungSplit, alertDashboardHtml:alertDashboardHtml, renderGudang:renderGudang, renderSetting:renderSetting, aturTampilan:aturTampilan,
+    bukaForm:bukaForm, cariBahan:cariBahan, onBahan:onBahan, setDefaultExp:setDefaultExp, hitungPrev:hitungPrev, simpanBuka:simpanBuka, batalkanBuka:batalkanBuka,
+    setWarn:setWarn, formGudang:formGudang, simpanGudangForm:simpanGudangForm, toggleGudang:toggleGudang, hapusGudang:hapusGudang,
+    formRak:formRak, simpanRakForm:simpanRakForm, toggleRak:toggleRak, hapusRak:hapusRak,
+    bukaAktifkan:bukaAktifkan, akInput:akInput, konfirmasiAktif:konfirmasiAktif,
+    dariCloud:dariCloud, dataCfg:function(){return [S.cfg];}, dataGudang:function(){return S.gudang;}, dataRak:function(){return S.rak;}, dataBuka:function(){return S.buka;},
+    ppFilter:ppFilter, ppPilih:ppPilih, ppKey:ppKey, ppBuka:ppBuka,
+    renderPenggunaanBaru:renderPenggunaanBaru, bukaRincianBaru:bukaRincianBaru, bukaPdfModal:bukaPdfModal, cetakOpname:cetakOpname, cetakAudit:cetakAudit,
+    peringatanRencana:peringatanRencana
+  };
+})();
+window.SgcGudang=SgcGudang;
+
+/* ───────── Override / sambungan ke fungsi lama ───────── */
+window.renderPenggunaan=function(){ SgcGudang.renderPenggunaanBaru(); };
+window.bukaRincianPenggunaan=function(k){ SgcGudang.bukaRincianBaru(k); };
+window.bukaPdfPenggunaan=function(){ SgcGudang.bukaPdfModal(); };
+window.cetakPdfPenggunaan=function(){ SgcGudang.cetakOpname(); };
+window.openPilihProduk=function(){
+  if(currentRole==='staff'){alert('Staff Produksi tidak dapat membuat rencana produksi baru. Hubungi Kepala Produksi atau Owner.');return;}
+  SgcGudang.ppBuka();
+};
+
+(function(){
+  var _upd=window.updateKonversi;
+  window.updateKonversi=function(){ _upd.apply(this,arguments); try{ SgcGudang.peringatanRencana(); }catch(e){} };
+
+  var _goTo=window.goTo;
+  window.goTo=function(id,el){
+    if(id==='setting' && currentRole!=='owner'){ alert('Setting hanya dapat diakses oleh Owner.'); return; }
+    _goTo.apply(this,arguments);
+    var _pg=document.getElementById('page-'+id), _aktifPg=!!(_pg&&_pg.classList.contains('active'));
+    if(id==='gudang'&&_aktifPg){ document.getElementById('page-title').textContent='Buka Segel & Wadah'; document.getElementById('page-sub').textContent='Pindahkan bahan dari gudang (segel) ke wadah di rak dapur — urutan ambil mengikuti expired (FEFO)'; SgcGudang.renderGudang(); }
+    if(id==='setting'&&_aktifPg){ document.getElementById('page-title').textContent='Setting'; document.getElementById('page-sub').textContent='Gudang, rak, dan mode penyimpanan — khusus Owner'; SgcGudang.renderSetting(); }
+    try{ SgcGudang.segarkanSelect(); SgcGudang.aturTampilan(); }catch(e){}
+  };
+
+  var _setRole=window.setRole;
+  window.setRole=function(r){
+    _setRole.apply(this,arguments);
+    try{ SgcGudang.aturTampilan(); }catch(e){}
+    if(r!=='owner' && document.getElementById('page-setting') && document.getElementById('page-setting').classList.contains('active')){ goTo('dashboard',document.getElementById('nav-dashboard')); }
+  };
+  window.setRole=window.setRole; 
+
+  /* ── Master bahan: dropdown rak (tanpa ketik manual) ── */
+  window.editBahan=function(idx){
+    var b=bahanData[idx];
+    document.getElementById('mb-idx').value=idx;
+    document.getElementById('mb-bentuk').value=b.bentuk;
+    document.getElementById('mb-kode').value=b.kode;
+    document.getElementById('mb-nama').value=b.nama;
+    document.getElementById('mb-sat').value=b.sat;
+    document.getElementById('mb-harga').value=b.harga;
+    document.getElementById('mb-kemasan').value=b.kemasan||'';
+    document.getElementById('mb-konversi').value=b.konversi||'';
+    document.getElementById('mb-stok').value=b.stok||'';
+    SgcGudang.isiDropdownBahan(b);
+    document.getElementById('mb-ket').value=b.ket||'';
+    document.getElementById('mb-title').textContent='Edit bahan baku';
+    openModal('modal-bahan');
+  };
+  window.clearBahanForm=function(){
+    ['mb-nama','mb-harga','mb-kemasan','mb-konversi','mb-stok','mb-ket'].forEach(function(id){document.getElementById(id).value='';});
+    document.getElementById('mb-idx').value='-1';
+    document.getElementById('mb-kode').value='';
+    document.getElementById('mb-title').textContent='Tambah bahan baku';
+    SgcGudang.isiDropdownBahan(null);
+  };
+  window.saveBahan=function(){
+    var nama=document.getElementById('mb-nama').value.trim();
+    if(!nama){alert('Nama bahan wajib diisi');return;}
+    var idx=parseInt(document.getElementById('mb-idx').value);
+    var rk=SgcGudang.bacaRakBahan();
+    var obj=Object.assign({},idx>=0?bahanData[idx]:{},{
+      kode:document.getElementById('mb-kode').value,
+      bentuk:document.getElementById('mb-bentuk').value,
+      nama:nama,sat:document.getElementById('mb-sat').value,
+      harga:parseFloat(document.getElementById('mb-harga').value)||0,
+      kemasan:document.getElementById('mb-kemasan').value,
+      konversi:parseFloat(document.getElementById('mb-konversi').value)||0,
+      stok:parseFloat(document.getElementById('mb-stok').value)||0,
+      rakId:rk.rakId,rak:rk.rak,rakDapurId:rk.rakDapurId,rakDapur:rk.rakDapur,
+      masaBukaHari:parseInt(document.getElementById('mb-masa-buka').value)||0,
+      ket:document.getElementById('mb-ket').value,
+      hargaBeliTerakhir:idx>=0?bahanData[idx].hargaBeliTerakhir:null
+    });
+    if(idx>=0){bahanData[idx]=obj;}else{
+      if(!obj.kode){alert('Generate kode dulu');return;}
+      if(bahanData.find(function(b){return b.kode===obj.kode})){alert('Kode sudah ada');return;}
+      bahanData.push(obj);
+    }
+    bahanSave(); bahanFirebaseSync(obj);
+    closeModal('modal-bahan'); clearBahanForm(); renderBahan(); renderDash();
+  };
+  window.renderBahan=function(){
+    var q=(document.getElementById('bahan-search').value||'').toLowerCase();
+    var rows=bahanData.filter(function(b){return !q||b.kode.toLowerCase().includes(q)||b.nama.toLowerCase().includes(q)});
+    var isOwner=currentRole==='owner'; var html='';
+    if(!rows.length){html='<tr><td colspan="10"><div class="empty-state"><i class="ti ti-search"></i>Tidak ditemukan</div></td></tr>';}
+    rows.forEach(function(b){
+      var idx=bahanData.indexOf(b);
+      var hasAlert=b.hargaBeliTerakhir&&b.hargaBeliTerakhir>b.harga;
+      var statusBadge=hasAlert?'<span class="badge b-red"><i class="ti ti-alert-triangle" style="font-size:9px"></i> Harga naik</span>':'<span class="badge b-green">Normal</span>';
+      var beliTerakhir=b.hargaBeliTerakhir?fmt(b.hargaBeliTerakhir)+'/'+b.sat:'<span style="color:var(--text-muted)">Belum ada data</span>';
+      var rg=SgcGudang.rakBahan(b), rd=SgcGudang.rakDapurBahan(b);
+      var rakTxt=(rg?rencEsc(rg):'<span style="color:var(--text-muted)">—</span>')+(rd?'<br><span style="font-size:10px;color:var(--text-muted)">Dapur: '+rencEsc(rd)+'</span>':'');
+      html+='<tr><td><code>'+b.kode+'</code></td><td><span class="badge b-gray">'+bentukLabel[b.bentuk]+'</span></td>'+
+        '<td>'+(isOwner?b.nama:'<span class="badge b-gray">'+b.kode+'</span> <span style="color:var(--text-muted);font-size:10px">[tersembunyi]</span>')+'</td><td>'+b.sat+'</td>'+
+        (isOwner?'<td style="text-align:right;font-weight:500">'+fmt(b.harga)+'/'+b.sat+'</td>':'<td style="text-align:right;color:var(--text-muted)">—</td>')+
+        (isOwner?'<td style="text-align:right">'+beliTerakhir+'</td>':'<td>—</td>')+
+        '<td>'+b.kemasan+'</td><td style="font-size:11px">'+rakTxt+'</td>'+
+        (isOwner?'<td>'+statusBadge+'</td>':'<td>—</td>')+
+        '<td>'+(isOwner?'<button class="icn-btn" onclick="editBahan('+idx+')"><i class="ti ti-edit"></i></button><button class="icn-btn" onclick="delBahan('+idx+')"><i class="ti ti-trash"></i></button>':'')+'</td></tr>';
+    });
+    document.getElementById('bahan-tbody').innerHTML=html;
+  };
+
+  /* ── Pembelian: kolom expired (wajib saat Mode Gudang aktif) ── */
+  window.addBeliRow=function(){
+    var id='beli-'+beliCount++; var opts='';
+    bahanData.forEach(function(b){opts+='<option value="'+b.kode+'">'+b.kode+' — '+b.nama+'</option>';});
+    var div=document.createElement('div');div.className='pur-row';div.id=id;
+    div.innerHTML='<select onchange="calcBeliRow(\''+id+'\')">'+opts+'</select>'+
+      '<input type="number" placeholder="1" min="0" oninput="calcBeliRow(\''+id+'\')" value="1">'+
+      '<input type="text" placeholder="karung" id="'+id+'-sat">'+
+      '<input type="number" placeholder="350000" min="0" oninput="calcBeliRow(\''+id+'\')">'+
+      '<input type="number" id="'+id+'-hpp" readonly style="background:var(--surface-1);color:var(--text-secondary);font-weight:500" placeholder="auto">'+
+      '<input type="date" id="'+id+'-exp" title="Tanggal expired lot ini">'+
+      '<button class="del-btn" onclick="document.getElementById(\''+id+'\').remove()">×</button>';
+    document.getElementById('beli-items').appendChild(div);
+    calcBeliRow(id); SgcGudang.aturTampilan();
+  };
+  window.saveBeli=function(){
+    var tgl=document.getElementById('bl-tgl').value||today();
+    var supplier=document.getElementById('bl-supplier').value||'';
+    var nota=document.getElementById('bl-nota').value||'';
+    var rows=document.querySelectorAll('#beli-items .pur-row');
+    if(!rows.length){alert('Tambahkan minimal 1 item');return;}
+    if(SgcGudang.aktif()){
+      var kurang=false; rows.forEach(function(row){ var e=document.getElementById(row.id+'-exp'); if(!e||!e.value) kurang=true; });
+      if(kurang){ alert('Tanggal expired wajib diisi untuk setiap item pembelian (Mode Gudang & Wadah aktif).'); return; }
+    }
+    var updated=[];
+    rows.forEach(function(row){
+      var sels=row.querySelectorAll('select'); var inps=row.querySelectorAll('input[type=number]');
+      if(!sels[0]||!inps[0]||!inps[1])return;
+      var b=getBahan(sels[0].value);if(!b)return;
+      var qty=parseFloat(inps[0].value)||0, total=parseFloat(inps[1].value)||0, konv=b.konversi||1;
+      var hppPerSat=qty>0&&konv>0?total/(qty*konv):0;
+      var satEl=document.getElementById(row.id+'-sat'); var satKemasan=satEl?satEl.value:b.kemasan;
+      var expEl=document.getElementById(row.id+'-exp');
+      var beliItem={id:'BELI-'+Date.now()+'-'+Math.floor(Math.random()*1000),tgl:tgl,supplier:supplier,nota:nota,kode:b.kode,nama:b.nama,
+        qtyKemasan:qty,satKemasan:satKemasan,totalHarga:total,hppPerSat:hppPerSat,sat:b.sat,exp:(expEl&&expEl.value)||'',sumber:'manual'};
+      pembelianData.push(beliItem); pembelianFirebaseSync(beliItem);
+      b.hargaBeliTerakhir=hppPerSat; updated.push(b.nama);
+    });
+    pembelianSave(); closeModal('modal-beli');
+    document.getElementById('beli-items').innerHTML=''; beliCount=0;
+    renderBeli();renderBahan();renderDash();
+    if(updated.length)alert('Pembelian disimpan. Harga terakhir diupdate untuk: '+updated.join(', '));
+  };
+
+  /* Tahap 5: simpan rak produk siap kirim — isi dropdown saat halaman dibuka */
+  window.addEventListener('load',function(){ try{ SgcGudang.segarkanSelect(); SgcGudang.aturTampilan(); }catch(e){} });
+})();
+
+</script>
+
 <script type="module">
 /* ════════════════════════════════════════════════════
    FIREBASE INTEGRATION LAYER
@@ -7735,6 +9290,8 @@ window.syncToFirebase = async function() {
       saveCol('resep', window.resepData || [], 'sku'),
       saveCol('pembelian', window.pembelianData || [], 'kode'),
       saveCol('rencana', window.rencanaData || [], 'noDok'),
+      saveCol('rencana_dihapus', window.rencanaDihapusData || [], 'noDok'),
+      saveCol('pengaturan_penggunaan', window._pgCutoff!==undefined ? [{id:'main',cutoff:window._pgCutoff}] : [], 'id'),
       saveCol('eksekusi', window.eksekusiData || [], 'noDok'),
       saveCol('stok_t4', (window.SgcT4 && window.SgcT4.stokSimpan) || [], 'id'),
       saveCol('sku_produk', window.SgcSku ? Object.values(window.SgcSku.data || {}) : [], 'resepSku'),
@@ -7750,6 +9307,10 @@ window.syncToFirebase = async function() {
       saveCol('t6_audit', (window.SgcT6 && window.SgcT6.audit) || [], 'id'),
       saveCol('t6_stock_deletions', (window.SgcT6 && window.SgcT6.stockDeletions) || [], 'id'),
       saveCol('produk_sasagu', (window.SgcSkuSasagu && window.SgcSkuSasagu.data) || [], 'sku'),
+      saveCol('gudang_cfg', window.SgcGudang ? window.SgcGudang.dataCfg() : [], 'id'),
+      saveCol('gudang_master', window.SgcGudang ? window.SgcGudang.dataGudang() : [], 'id'),
+      saveCol('rak_master', window.SgcGudang ? window.SgcGudang.dataRak() : [], 'id'),
+      saveCol('buka_segel', window.SgcGudang ? window.SgcGudang.dataBuka() : [], 'id'),
     ]);
     const gagal = results.filter(function(r){ return r && r.ok === false; });
     if (gagal.length) {
@@ -7790,10 +9351,10 @@ window.loadFromFirebase = async function() {
   document.body.appendChild(overlay);
   try {
     const [bahan, resep, pembelian, rencana, eksekusi, stokT4, skuProduk, pengemasanT5,
-           stokDoughT2, batchT3, pengirimanT6, t6CounterDoc, t6AuditArr, t6DeletionArr, produkSasagu, t6MetaDoc] = await Promise.all([
+           stokDoughT2, batchT3, pengirimanT6, t6CounterDoc, t6AuditArr, t6DeletionArr, produkSasagu, t6MetaDoc, rencanaDihapusArr, pengaturanPgArr, gCfgArr, gMasterArr, rakMasterArr, bukaSegelArr] = await Promise.all([
       loadCol('bahan'), loadCol('resep'), loadCol('pembelian'), loadCol('rencana'), loadCol('eksekusi'),
       loadCol('stok_t4'), loadCol('sku_produk'), loadCol('pengemasan_t5'),
-      loadCol('stok_dough_t2'), loadCol('batch_t3'), loadCol('pengiriman_t6'), loadCol('t6_counter'), loadCol('t6_audit'), loadCol('t6_stock_deletions'), loadCol('produk_sasagu'), loadCol('t6_batch_meta')
+      loadCol('stok_dough_t2'), loadCol('batch_t3'), loadCol('pengiriman_t6'), loadCol('t6_counter'), loadCol('t6_audit'), loadCol('t6_stock_deletions'), loadCol('produk_sasagu'), loadCol('t6_batch_meta'), loadCol('rencana_dihapus'), loadCol('pengaturan_penggunaan'), loadCol('gudang_cfg'), loadCol('gudang_master'), loadCol('rak_master'), loadCol('buka_segel')
     ]);
     if (bahan.length)     { window.bahanData = bahan; bahanSave(); }
     /* Firebase menjadi sumber kebenaran untuk resep yang sudah berhasil dimuat.
@@ -7831,14 +9392,36 @@ window.loadFromFirebase = async function() {
       window.pembelianData = sgcMergeById(pembelian, window.pembelianData || pembelianData, 'id');
       pembelianSave();
     }
+    /* Histori perencanaan yang dihapus: gabung cloud + lokal, lalu pastikan
+       rencana yang sudah dihapus tidak muncul lagi di daftar aktif. */
+    if (Array.isArray(rencanaDihapusArr) && rencanaDihapusArr.length) {
+      window.rencanaDihapusData = sgcMergeById(rencanaDihapusArr, window.rencanaDihapusData || [], 'noDok');
+      rencanaDihapusSave();
+    }
     if (rencana.length) {
       window.rencanaData = sgcMergeById(rencana, window.rencanaData || rencanaData, 'noDok');
       rencanaSave();
     }
+    if ((window.rencanaDihapusData||[]).length) {
+      var _dihapusIds = {}; window.rencanaDihapusData.forEach(function(d){ _dihapusIds[d.noDok]=1; });
+      var _before = (window.rencanaData||[]).length;
+      window.rencanaData = (window.rencanaData||[]).filter(function(r){ return !_dihapusIds[r.noDok]; });
+      if (window.rencanaData.length !== _before) rencanaSave();
+    }
     if (eksekusi.length) {
+      var _lokalEks = {}; (window.eksekusiData||eksekusiData||[]).forEach(function(x){ if(x&&x.noDok) _lokalEks[x.noDok]=x; });
       window.eksekusiData = sgcMergeById(eksekusi, window.eksekusiData || eksekusiData, 'noDok');
+      /* jangan sampai catatan pemakaian yang sudah dibekukan di perangkat ini hilang tertimpa data cloud lama */
+      window.eksekusiData.forEach(function(x){ var l=_lokalEks[x.noDok]; if(l&&l.pemakaianBahan&&!x.pemakaianBahan) x.pemakaianBahan=l.pemakaianBahan; });
       eksekusiSave();
     }
+    /* Pengaturan Penggunaan Bahan Baku (tanggal acuan) — sumber: Firebase */
+    if (Array.isArray(pengaturanPgArr)) {
+      var _pgDoc = pengaturanPgArr.find(function(d){ return d && d.id==='main'; });
+      if (_pgDoc) window._pgCutoff = _pgDoc.cutoff || '';
+    }
+    try{ if(window.SgcGudang) window.SgcGudang.dariCloud(gCfgArr,gMasterArr,rakMasterArr,bukaSegelArr); }catch(e){ console.warn('[SASAGU] Muat gudang/rak gagal:',e); }
+    try{ sgcBekukanSemuaPemakaian(); }catch(e){}
     ['renderDash','renderBahan','renderResep','renderRencana','renderBeli','refreshMpAntrianHistori'].forEach(function(fn){
       if (typeof window[fn] === 'function') window[fn]();
     });
@@ -11405,7 +12988,7 @@ function ensureNavPermission(){
   var n=document.getElementById('nav-pekerjaan');
   if(n) n.style.display='';
   if(isOwner(a)){
-    ['nav-dashboard','nav-pembelian','nav-bahan','nav-resep','nav-rencana','nav-mulai','nav-t2','nav-t3','nav-t4','nav-t5','nav-t6','nav-t6-audit'].forEach(function(id){
+    ['nav-dashboard','nav-pembelian','nav-bahan','nav-gudang','nav-resep','nav-rencana','nav-mulai','nav-t2','nav-t3','nav-t4','nav-t5','nav-t6','nav-t6-audit'].forEach(function(id){
       var e=document.getElementById(id); if(e) e.style.display='';
     });
   }
