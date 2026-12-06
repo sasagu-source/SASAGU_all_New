@@ -194,6 +194,17 @@
   const refCounterSPB  = doc(db, 'counters', 'spb');
   const refCounterOutbond = doc(db, 'counters', 'outbond');
 
+  window._wmsListenerStates=window._wmsListenerStates||{};
+  window.wmsSetSyncState=function(ok,source,fromCache){
+    const el=document.getElementById('sync-status');if(!el)return;
+    window._wmsListenerStates[source||'firebase']=!ok?'error':(fromCache?'cache':'connected');
+    const states=Object.values(window._wmsListenerStates),errors=Object.keys(window._wmsListenerStates).filter(k=>window._wmsListenerStates[k]==='error');
+    if(errors.length){el.textContent='Gangguan: '+errors.join(', ');el.style.color='#D94841';}
+    else if(states.includes('cache')){el.textContent='Data cache — menunggu koneksi';el.style.color='#B45309';}
+    else if(states.length>=14){el.textContent='Tersambung';el.style.color='#1D9E75';}
+    else{el.textContent='Menghubungkan Firebase ('+states.length+'/14)...';el.style.color='#B45309';}
+  };
+
   /* ---------- Realtime listeners (dipanggil dari app.js di bawah) ---------- */
   // Dengerin koleksi 'produk' & 'suppliers' milik POS, gabungkan, lalu petakan
   // nama field POS -> nama field yang dipakai UI WMS (supaya kode render tabel,
@@ -228,44 +239,50 @@
       cb(out);
     }
     onSnapshot(colProduk, snap=>{
+      window.wmsSetSyncState(!snap.metadata.fromCache,'produk',snap.metadata.fromCache);
       const out=[]; snap.forEach(d=>out.push({id:d.id, ...d.data()}));
       _produk = out; _gotProduk = true; emit();
-    }, err=>console.error('listen produk', err));
+    }, err=>{window.wmsSetSyncState(false,'produk');console.error('listen produk',err);});
     onSnapshot(colSuppliers, snap=>{
+      window.wmsSetSyncState(!snap.metadata.fromCache,'suppliers',snap.metadata.fromCache);
       const out=[]; snap.forEach(d=>out.push({id:d.id, ...d.data()}));
       _suppliers = out; _gotSuppliers = true; emit();
-    }, err=>console.error('listen suppliers', err));
+    }, err=>{window.wmsSetSyncState(false,'suppliers');console.error('listen suppliers',err);});
   };
 
   // Sama seperti wmsListenProducts di atas: 'customers' dikelola POS,
   // WMS cuma dengarkan realtime supaya nama/alamat/telepon penerima
   // selalu versi terbaru begitu diedit/dibuat di POS, tanpa refresh manual.
   window.wmsListenCustomers = (cb) => onSnapshot(colCustomers, snap=>{
+      window.wmsSetSyncState(!snap.metadata.fromCache,'customers',snap.metadata.fromCache);
     const out=[]; snap.forEach(d=>out.push({id:d.id, ...d.data()})); cb(out);
-  }, err=>console.error('listen customers', err));
+  }, err=>{window.wmsSetSyncState(false,'customers');console.error('listen customers',err);});
 
   window.wmsListenStock = (cb) => onSnapshot(colStock, snap=>{
+      window.wmsSetSyncState(!snap.metadata.fromCache,'stock',snap.metadata.fromCache);
     const out=[]; snap.forEach(d=>out.push({id:d.id, ...d.data()})); cb(out);
-  }, err=>console.error('listen stock', err));
+  }, err=>{window.wmsSetSyncState(false,'stock');console.error('listen stock',err);});
 
   window.wmsListenRacks = (cb) => onSnapshot(colRacks, snap=>{
+      window.wmsSetSyncState(!snap.metadata.fromCache,'racks',snap.metadata.fromCache);
     const out=[]; snap.forEach(d=>out.push({id:d.id, ...d.data()})); cb(out);
-  }, err=>console.error('listen racks', err));
+  }, err=>{window.wmsSetSyncState(false,'racks');console.error('listen racks',err);});
 
   window.wmsListenRackStock = (cb) => onSnapshot(colRackStock, snap=>{
+      window.wmsSetSyncState(!snap.metadata.fromCache,'rack_stock',snap.metadata.fromCache);
     const out=[]; snap.forEach(d=>out.push({id:d.id, ...d.data()})); cb(out);
-  }, err=>console.error('listen rack_stock', err));
+  }, err=>{window.wmsSetSyncState(false,'rack_stock');console.error('listen rack_stock',err);});
 
   window.wmsListenInbound = (cb) => onSnapshot(
     query(colInbound, where('status','==','pending')),
-    snap=>{ const out=[]; snap.forEach(d=>out.push({id:d.id, ...d.data()})); cb(out); },
-    err=>console.error('listen inbound', err)
+    snap=>{ window.wmsSetSyncState(!snap.metadata.fromCache,'inbound',snap.metadata.fromCache); const out=[]; snap.forEach(d=>out.push({id:d.id, ...d.data()})); cb(out); },
+    err=>{window.wmsSetSyncState(false,'inbound');console.error('listen inbound',err);}
   );
 
   window.wmsListenOutbound = (cb) => onSnapshot(
     query(colOutbound, where('status','in',['pending','packed'])),
-    snap=>{ const out=[]; snap.forEach(d=>out.push({id:d.id, ...d.data()})); cb(out); },
-    err=>console.error('listen outbound', err)
+    snap=>{ window.wmsSetSyncState(!snap.metadata.fromCache,'outbound',snap.metadata.fromCache); const out=[]; snap.forEach(d=>out.push({id:d.id, ...d.data()})); cb(out); },
+    err=>{window.wmsSetSyncState(false,'outbound');console.error('listen outbound',err);}
   );
 
   // FIX (kelanjutan alur outbound): riwayat order yang SUDAH selesai handover
@@ -275,28 +292,30 @@
   // renderHandoverHistory di script non-module).
   window.wmsListenHandoverHistory = (cb) => onSnapshot(
     query(colOutbound, where('status','==','done')),
-    snap=>{ const out=[]; snap.forEach(d=>out.push({id:d.id, ...d.data()})); cb(out); },
-    err=>console.error('listen handover history', err)
+    snap=>{ window.wmsSetSyncState(!snap.metadata.fromCache,'handover_history',snap.metadata.fromCache); const out=[]; snap.forEach(d=>out.push({id:d.id, ...d.data()})); cb(out); },
+    err=>{window.wmsSetSyncState(false,'handover_history');console.error('listen handover history',err);}
   );
 
   window.wmsListenMovements = (cb) => onSnapshot(
     query(colMovements, orderBy('createdAt','desc'), limit(150)),
-    snap=>{ const out=[]; snap.forEach(d=>out.push({id:d.id, ...d.data()})); cb(out); },
-    err=>console.error('listen movements', err)
+    snap=>{ window.wmsSetSyncState(!snap.metadata.fromCache,'movements',snap.metadata.fromCache); const out=[]; snap.forEach(d=>out.push({id:d.id, ...d.data()})); cb(out); },
+    err=>{window.wmsSetSyncState(false,'movements');console.error('listen movements',err);}
   );
 
   window.wmsListenPackingStandards = (cb) => onSnapshot(colPackingStandards, snap=>{
+      window.wmsSetSyncState(!snap.metadata.fromCache,'packing_standards',snap.metadata.fromCache);
     const out={}; snap.forEach(d=>{ out[d.id] = { id:d.id, ...d.data() }; }); cb(out);
-  }, err=>console.error('listen packing_standards', err));
+  }, err=>{window.wmsSetSyncState(false,'packing_standards');console.error('listen packing_standards',err);});
 
   window.wmsListenPackagingMaterials = (cb) => onSnapshot(colPackagingMaterials, snap=>{
+      window.wmsSetSyncState(!snap.metadata.fromCache,'packing_materials',snap.metadata.fromCache);
     const out=[]; snap.forEach(d=>out.push({id:d.id, ...d.data()}));
     out.sort((a,b)=>String(a.nama||'').localeCompare(String(b.nama||''),'id')); cb(out);
-  }, err=>console.error('listen packing_materials', err));
+  }, err=>{window.wmsSetSyncState(false,'packing_materials');console.error('listen packing_materials',err);});
   window.wmsListenPackagingMovements = (cb) => onSnapshot(
     query(colPackagingMovements, orderBy('createdAt','desc'), limit(200)),
-    snap=>{ const out=[]; snap.forEach(d=>out.push({id:d.id, ...d.data()})); cb(out); },
-    err=>console.error('listen packing_movements', err)
+    snap=>{ window.wmsSetSyncState(!snap.metadata.fromCache,'packing_movements',snap.metadata.fromCache); const out=[]; snap.forEach(d=>out.push({id:d.id, ...d.data()})); cb(out); },
+    err=>{window.wmsSetSyncState(false,'packing_movements');console.error('listen packing_movements',err);}
   );
 
   /* ---------- Standar Packing (Setting WMS, fitur BARU) ----------
@@ -540,8 +559,9 @@
   const docRutePicking = doc(db, 'warehouse_settings', 'rute_picking');
   const _bersih = (x)=>JSON.parse(JSON.stringify(x==null?null:x));
   window.wmsListenRute = (cb) => onSnapshot(docRutePicking, snap=>{
+    window.wmsSetSyncState(!snap.metadata.fromCache,'rute_picking',snap.metadata.fromCache);
     cb(snap.exists()?snap.data():{});
-  }, err=>console.error('listen rute_picking', err));
+  }, err=>{window.wmsSetSyncState(false,'rute_picking');console.error('listen rute_picking',err);});
   window.wmsSaveRute = async function(zonaOrder, serpentine, petugas){
     await setDoc(docRutePicking, {
       zonaOrder:(Array.isArray(zonaOrder)?zonaOrder:[]).map(z=>String(z).trim()).filter(Boolean),
@@ -1936,7 +1956,8 @@ var SASAGU_PENGIRIM = {
 var STATE = { products:[], stock:[], racks:[], rackStock:[], inbound:[], outbound:[], movements:[], handoverHistory:[], packingStandards:{}, packagingMaterials:[], packagingMovements:[], customers:[], rute:{} };
 
 function initApp(){
-  document.getElementById('sync-status').textContent = 'Tersambung';
+  document.getElementById('sync-status').textContent = 'Menghubungkan Firebase...';
+  document.getElementById('sync-status').style.color = '#B45309';
 
   window.wmsListenProducts(function(list){ STATE.products = list; renderStokTable(); fillSupplierDatalist(); renderOutboundList(); });
   window.wmsListenCustomers(function(list){ STATE.customers = list; renderOutboundList(); if(_labelOrder){ renderPenerimaPreview(_labelOrder); if(!_labelOrder.packingPlan) renderPackingPlan(_labelOrder); } });
@@ -2681,7 +2702,7 @@ function resolveCustomer(order){
     var found = STATE.customers.find(function(c){ return c.id===order.customerId; });
     if(found) return found;
   }
-  return (order && order.customer) || null;
+  return (order && (order.customer || order.customerDetail)) || null;
 }
 
 // Update kartu Penerima read-only di step 3. Field toleran 2 penamaan
