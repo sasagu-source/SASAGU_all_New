@@ -34,11 +34,12 @@
   // supaya seluruh logika bisnis di file ini tidak perlu diubah sama sekali.
   // Yang berubah hanya CARA data itu dibaca/ditulis ke Firestore.
   // =====================================================================
-  const COLLECTIONS = ['produk','customers','suppliers','transaksi','retur','pembayaran','po','followup','logRekonsiliasi'];
+  const COLLECTIONS = ['produk','customers','suppliers','transaksi','retur','pembayaran','po','followup','logRekonsiliasi','mutasi_smesco','titip_jual','permintaan_smesco'];
   const SETTINGS_DOC = doc(db, 'settings', 'main');
   const ROLES_COL = collection(db, 'roles');
   const INVOICE_COUNTER_DOC = doc(db, 'counters', 'invoice');
   const PO_COUNTER_DOC = doc(db, 'counters', 'po');
+  const SJK_COUNTER_DOC = doc(db, 'counters', 'sjk');
   // Jembatan stok dari WMS. WMS menulis 1 dokumen per SKU di sini:
   // stock_wms/{sku} = { sku, nama, stokFisik, stokReserved, updatedAt }.
   // POS mendengarkan collection ini secara realtime (FIX: sebelumnya salah
@@ -74,10 +75,10 @@
   // ini, label gudang selalu tampil "Data penerima belum terkirim dari POS".
   // Sekarang customerId (id di collection 'customers' milik POS, sama yang
   // dipilih kasir di #cart-customer) WAJIB dikirim tiap checkout.
-  window.posSyncOutboundToWMS = async function(invoiceNo, items, kasir, tipePacking, customerId, pengiriman){
+  window.posSyncOutboundToWMS = async function(invoiceNo, items, kasir, tipePacking, customerId, pengiriman, penerimaOverride){
     // items = [{sku, nama, qty}, ...]
     const itemsWms = (items||[]).filter(it=>it && it.sku).map(it=>({ sku: it.sku, nama: it.nama, qty: Number(it.qty)||0 }));
-    if(itemsWms.length===0) return; // tidak ada item dengan SKU valid, tidak ada yang bisa direservasi di WMS
+    if(itemsWms.length===0) return null; // tidak ada item dengan SKU valid, tidak ada yang bisa direservasi di WMS
     // customerDetail: FIX — sebelumnya cuma customerId (ID referensi) yang
     // dikirim ke WMS, bukan data customer-nya sendiri. WMS baru bisa dapat
     // nama/alamat/hp Penerima KALAU proses resolveCustomer(customerId) di sisi
@@ -87,10 +88,15 @@
     // Customer POS (#cart-customer) — detailnya sekarang ikut dikirim sebagai
     // snapshot, tidak cuma ID-nya.
     const _cust = (customerId && typeof window.getCustomer==='function') ? window.getCustomer(customerId) : null;
-    const customerDetail = _cust ? {
+    // Titip jual: data penerima dikirim LANGSUNG dari surat jalan (tidak bergantung pada lookup customer).
+    const customerDetail = penerimaOverride ? {
+      nama: penerimaOverride.nama||'', toko: penerimaOverride.toko||'Smesco Jakarta', pic: penerimaOverride.pic||'', hp: penerimaOverride.hp||'',
+      email: '', alamat: penerimaOverride.alamat||'', tipe: 'umum'
+    } : _cust ? {
       nama: _cust.nama||'', toko: _cust.toko||'', hp: _cust.hp||'',
       email: _cust.email||'', alamat: _cust.alamat||'', tipe: _cust.tipe||''
     } : null;
+    let _hasil=null;
     try{
       await runTransaction(db, async (tx)=>{
         const stockRefs = itemsWms.map(it => doc(STOK_WMS_COL, it.sku));
@@ -130,6 +136,7 @@
         tx.set(OUTBOND_COUNTER_DOC, { ym, seq }, { merge:true });
 
         const outRef = doc(OUTBOUND_QUEUE_COL);
+        _hasil = { id: outRef.id, noOutbond };
         tx.set(outRef, {
           invoiceNo, items: itemsWms, kasir: kasir||'', tipePacking: tipePacking||'dalam_kota',
           // FITUR BARU — Pengiriman & kemasan yang dipilih kasir (snapshot ikut
@@ -146,7 +153,30 @@
       // terlanjur terjual di kasir) — cukup catat di console supaya bisa
       // dicek nanti, biar kasir tidak kejebak transaksi macet gara-gara WMS.
       console.warn('Gagal sinkron outbound ke WMS:', err);
+      return null;
     }
+    return _hasil;
+  };
+
+  // ── Bagian B: nomor Surat Jalan Konsinyasi (reset tiap bulan) ──
+  window.firebaseGetNextSjkSeq = async function(){
+    const now = new Date();
+    const ym = String(now.getFullYear()) + String(now.getMonth()+1).padStart(2,'0');
+    return await runTransaction(db, async (t)=>{
+      const snap = await t.get(SJK_COUNTER_DOC);
+      const cur = snap.exists() ? snap.data() : {};
+      const seq = (cur.ym === ym ? (Number(cur.seq)||0) : 0) + 1;
+      t.set(SJK_COUNTER_DOC, { ym, seq, updatedAt: now.toISOString() });
+      return { ym, seq };
+    });
+  };
+  // Pantau 1 dokumen outbound_queue milik WMS (status pending→packed→done / batal).
+  // Mengembalikan fungsi unsubscribe. Hanya MEMBACA, tidak menulis ke WMS.
+  window.firebaseWatchOutbound = function(docId, cb){
+    try{
+      return onSnapshot(doc(db, 'outbound_queue', docId), (snap)=>{ if(snap.exists()) cb(snap.data()); },
+        (err)=>console.warn('Pantau outbound error:', err));
+    }catch(e){ console.warn('Pantau outbound gagal dimulai:', e); return null; }
   };
 
   // ── Nomor urut invoice ATOMIK ──
@@ -628,6 +658,8 @@ tr:hover td{background:#fafaf8}
   <button onclick="gotoPage('produk',this)">Produk</button>
   <button onclick="gotoPage('customer',this)">Customer</button>
   <button onclick="gotoPage('po',this)">📝 PO</button>
+  <button onclick="gotoPage('titipjual',this)">🚛 Titip Jual</button>
+  <button onclick="gotoPage('smesco',this)">🏢 Smesco Jakarta</button>
   <button onclick="gotoPage('crm',this)">🤝 CRM</button>
   <button onclick="gotoPage('retur',this)">Retur</button>
   <button onclick="gotoPage('laporan',this)">Laporan</button>
@@ -656,6 +688,11 @@ tr:hover td{background:#fafaf8}
     <!-- Kanan: Keranjang -->
     <div class="keranjang">
       <h3>Keranjang</h3>
+      <div class="cart-mode-tabs" id="gudang-switch">
+        <div class="tab-btn active" id="gd-jayapura" onclick="setCartGudang('jayapura')">🏬 Kasir Jayapura</div>
+        <div class="tab-btn" id="gd-jakarta" onclick="setCartGudang('jakarta')">🏢 Kasir Smesco</div>
+      </div>
+      <div id="gudang-banner" class="info-box" style="display:none;margin:0 0 8px;border-color:#7C3AED;background:#F5F3FF">🏢 <b>Mode Smesco Jakarta</b> — stok &amp; harga Gudang Jakarta. Tidak dikirim ke WMS; stok Smesco langsung berkurang saat transaksi.</div>
       <div class="cart-mode-tabs">
         <div class="tab-btn active" id="tab-tunai" onclick="setCartMode('tunai')">💵 Tunai</div>
         <div class="tab-btn" id="tab-kredit" onclick="setCartMode('kredit')">📋 Kredit/Konsinyasi</div>
@@ -694,8 +731,18 @@ tr:hover td{background:#fafaf8}
       </div>
 
       <div class="total-area" id="total-area" style="display:none">
+        <div class="form-row" style="margin-bottom:8px">
+          <div class="fld"><label>Diskon Total</label>
+            <div style="display:flex;gap:4px"><select id="diskon-tambahan-tipe" onchange="renderKeranjang()" style="max-width:62px"><option value="pct">%</option><option value="rp">Rp</option></select>
+            <input type="number" id="diskon-tambahan" placeholder="0" min="0" oninput="renderKeranjang()"></div></div>
+          <div class="fld"><label>Ongkir (Rp)</label><input type="number" id="ongkir" placeholder="0" min="0" oninput="renderKeranjang()"></div>
+          <div class="fld"><label>Biaya Administrasi dll (Rp)</label><input type="number" id="biaya-admin" placeholder="0" min="0" oninput="renderKeranjang()"></div>
+        </div>
         <div class="total-row"><span>Subtotal</span><span id="cart-subtotal">Rp 0</span></div>
-        <div class="total-row" id="row-diskon" style="display:none;color:#1D9E75"><span>Diskon Customer</span><span id="cart-diskon">-Rp 0</span></div>
+        <div class="total-row" id="row-diskon-item" style="display:none;color:#1D9E75"><span>Diskon Produk</span><span id="cart-diskon-item">-Rp 0</span></div>
+        <div class="total-row" id="row-diskon" style="display:none;color:#1D9E75"><span>Diskon</span><span id="cart-diskon">-Rp 0</span></div>
+        <div class="total-row" id="row-ongkir" style="display:none"><span>Ongkir</span><span id="cart-ongkir">Rp 0</span></div>
+        <div class="total-row" id="row-admin" style="display:none"><span>Biaya Administrasi dll</span><span id="cart-admin">Rp 0</span></div>
         <div class="total-row big"><span>Total</span><span id="cart-total">Rp 0</span></div>
 
         <!-- Tunai: uang terima -->
@@ -754,10 +801,7 @@ tr:hover td{background:#fafaf8}
           </div>
           <span style="font-size:11px;color:#888">Jatuh tempo otomatis tercatat sebagai Pengingat Penagihan di CRM</span>
           <div class="form-row" style="margin-top:10px;margin-bottom:8px">
-            <div class="fld">
-              <label>Diskon Tambahan (%)</label>
-              <input type="number" id="diskon-tambahan" placeholder="0" min="0" max="100" oninput="renderKeranjang()">
-            </div>
+            
             <div class="fld">
               <label>Biaya Lainnya (Rp)</label>
               <input type="number" id="biaya-lain" placeholder="0" oninput="renderKeranjang()">
@@ -816,9 +860,23 @@ tr:hover td{background:#fafaf8}
       <div class="fld"><label>Kategori</label><input id="p-kategori" placeholder="Contoh: Bahan Baku / Kemasan / Siap Jual"></div>
     </div>
     <div class="form-row three">
-      <div class="fld"><label>Harga Eceran (Rp) *</label><input id="p-harga" type="number" placeholder="0"></div>
-      <div class="fld"><label>Harga Reseller (Rp)</label><input id="p-harga-reseller" type="number" placeholder="Kosongkan = sama dgn Eceran"></div>
-      <div class="fld"><label>Harga Grosir (Rp)</label><input id="p-harga-grosir" type="number" placeholder="Kosongkan = sama dgn Eceran"></div>
+      <div class="fld"><label>Harga Umum/Member (Rp) *</label><input id="p-harga" type="number" placeholder="0"></div>
+      <div class="fld"><label>Harga Reseller Pemula (Rp)</label><input id="p-harga-reseller" type="number" placeholder="Kosongkan = sama dgn Eceran"></div>
+      <div class="fld"><label>Harga Agen (Rp) <small style="font-weight:400;color:#888">(ex-Grosir)</small></label><input id="p-harga-grosir" type="number" placeholder="Kosongkan = sama dgn Eceran"></div>
+    </div>
+    <div class="form-row">
+      <div class="fld"><label>Harga Reseller Pro (Rp)</label><input id="p-harga-reseller-pro" type="number" placeholder="Kosongkan = sama dgn Umum/Member"></div>
+      <div class="fld"><label>Harga Distributor (Rp)</label><input id="p-harga-distributor" type="number" placeholder="Kosongkan = sama dgn Umum/Member"></div>
+    </div>
+    <div class="info-box" style="margin:6px 0">🏢 <b>Harga Gudang Jakarta (Smesco)</b> — kosongkan = ikut harga Jayapura di atas</div>
+    <div class="form-row">
+      <div class="fld"><label>Umum/Member</label><input id="pj-umum" type="number"></div>
+      <div class="fld"><label>Reseller Pemula</label><input id="pj-reseller" type="number"></div>
+      <div class="fld"><label>Reseller Pro</label><input id="pj-reseller-pro" type="number"></div>
+    </div>
+    <div class="form-row">
+      <div class="fld"><label>Agen</label><input id="pj-agen" type="number"></div>
+      <div class="fld"><label>Distributor</label><input id="pj-distributor" type="number"></div>
     </div>
     <div class="form-row">
       <div class="fld"><label>Harga Modal (Rp)</label><input id="p-modal" type="number" placeholder="0"></div>
@@ -936,8 +994,9 @@ tr:hover td{background:#fafaf8}
     <div class="form-row">
       <div class="fld"><label>Tipe Customer</label>
         <select id="c-tipe" onchange="onTipeChange()">
-          <option value="umum">Umum</option>
-          <option value="reseller">Reseller</option>
+          <option value="umum">Umum/Member</option>
+          <option value="reseller">Reseller Pemula</option>
+          <option value="reseller_pro">Reseller Pro</option>
           <option value="agen">Agen</option>
           <option value="distributor">Distributor</option>
           <option value="konsinyasi_toko">Toko Konsinyasi</option>
@@ -966,8 +1025,9 @@ tr:hover td{background:#fafaf8}
         <input id="cari-customer" placeholder="Cari..." oninput="renderTabelCustomer()" style="max-width:180px">
         <select id="filter-tipe-customer" onchange="renderTabelCustomer()" style="max-width:150px">
           <option value="">Semua tipe</option>
-          <option value="umum">Umum</option>
-          <option value="reseller">Reseller</option>
+          <option value="umum">Umum/Member</option>
+          <option value="reseller">Reseller Pemula</option>
+          <option value="reseller_pro">Reseller Pro</option>
           <option value="agen">Agen</option>
           <option value="distributor">Distributor</option>
           <option value="konsinyasi_toko">Toko Konsinyasi</option>
@@ -984,6 +1044,70 @@ tr:hover td{background:#fafaf8}
 </div>
 
 <!-- ============================= PO (PRE-ORDER) ============================= -->
+<div id="page-smesco" class="page">
+  <div style="display:flex;gap:6px;margin-bottom:10px">
+    <div class="tab-btn active" id="smt-stok" onclick="setSmescoTab('stok')">📦 Stok Smesco</div>
+    <div class="tab-btn" id="smt-minta" onclick="setSmescoTab('minta')">📨 Permintaan ke Smesco</div>
+    <div class="tab-btn" id="smt-tmpl" onclick="setSmescoTab('tmpl')">⚙️ Template &amp; Harga</div>
+  </div>
+  <div id="sm-tab-stok">
+    <div class="card">
+      <h2>📦 Stok di Smesco Jakarta</h2>
+      <div id="sj-ringkas" style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:10px"></div>
+      <div style="overflow-x:auto"><table><thead><tr><th>SKU</th><th>Produk</th><th>Stok Smesco</th></tr></thead><tbody id="sj-tbody"></tbody></table></div>
+      <div class="info-box" style="margin-top:10px">Stok bertambah otomatis saat WMS scan-out titip jual, dan berkurang otomatis saat Kasir Smesco menjual. Tidak perlu input manual di sini.</div>
+    </div>
+    <div class="card">
+      <details><summary style="cursor:pointer;font-weight:600">🔧 Koreksi stok manual (jarang dipakai)</summary>
+        <div class="form-row" style="margin-top:8px">
+          <div class="fld"><label>Produk</label><select id="sj-produk"></select></div>
+          <div class="fld"><label>Qty (+ tambah / − kurang)</label><input id="sj-qty" type="number" placeholder="mis. 24 atau -3"></div>
+          <div class="fld"><label>Catatan *</label><input id="sj-cat" placeholder="Stok awal / koreksi"></div>
+        </div>
+        <button class="btn primary" onclick="simpanPenyesuaianJakarta()">💾 Simpan Koreksi</button>
+      </details>
+      <details style="margin-top:12px"><summary style="cursor:pointer;font-weight:600">🕘 Riwayat mutasi (20 terakhir)</summary>
+        <div style="overflow-x:auto;margin-top:8px"><table><thead><tr><th>Waktu</th><th>SKU</th><th>Jenis</th><th>Qty</th><th>Ref / Catatan</th><th>Oleh</th></tr></thead><tbody id="sj-mutasi"></tbody></table></div>
+      </details>
+    </div>
+  </div>
+  <div id="sm-tab-minta" style="display:none"></div>
+  <div id="sm-tab-tmpl" style="display:none">
+    <div class="card"><h2>👤 Data Penerima Smesco</h2><div class="info-box">Tersimpan permanen dan otomatis terisi di form Titip Jual. Berubah otomatis juga bila kamu mengubahnya saat membuat surat jalan.</div>
+      <div class="form-row"><div class="fld"><label>Nama PIC</label><input id="set-sm-pic"></div><div class="fld"><label>No. HP</label><input id="set-sm-hp"></div></div>
+      <div class="fld"><label>Alamat Smesco</label><textarea id="set-sm-alamat" rows="2"></textarea></div>
+      <div class="form-row"><div class="fld"><label>Potongan konsinyasi (%)</label><input id="set-sm-pot" type="number"></div><div class="fld"><label>Biaya packing default / dokumen (Rp)</label><input id="set-sm-pack" type="number" placeholder="kosong = ditentukan nanti"></div></div>
+      <button class="btn primary" onclick="simpanSettingSmesco()">💾 Simpan</button></div>
+    <div class="card"><h2>💲 Daftar Harga Jual Jakarta</h2><div class="info-box">Ini harga eceran Jakarta (Umum/Member), sama dengan kolom "Harga Gudang Jakarta" di form produk, jadi mengubah di sini atau di sana hasilnya sama. Dipakai di Titip Jual dan Kasir Smesco, terpisah dari harga Jayapura. Tersimpan otomatis. Kosong = belum diatur (tidak bisa dititipkan).</div>
+      <input id="hj-cari" placeholder="Cari SKU / nama produk..." oninput="renderDaftarHargaJakarta()" style="margin:6px 0;width:100%">
+      <div style="overflow-x:auto;max-height:480px;overflow-y:auto"><table><thead><tr><th>SKU</th><th>Produk</th><th>Harga Jayapura</th><th>Harga Eceran Jakarta (Rp)</th></tr></thead><tbody id="hj-tbody"></tbody></table></div></div>
+  </div>
+</div>
+
+<div id="page-titipjual" class="page">
+  <div class="card">
+    <h2>🚛 Surat Jalan Konsinyasi — Titip Jual ke Smesco Jakarta</h2>
+    <div class="info-box">Barang keluar dari gudang Jayapura lewat WMS (tipe Luar Kota) dan tetap milik Sasagu. Stok Smesco di POS bertambah otomatis setelah semua paket di-scan keluar di WMS. Dokumen ini tidak mencatat omzet maupun piutang.</div>
+    <div class="form-row">
+      <div class="fld"><label>PIC / Penerima di Smesco</label><input id="tj-pic" placeholder="Nama penerima"></div>
+      <div class="fld"><label>No. HP</label><input id="tj-hp" placeholder="08xx"></div>
+    </div>
+    <div class="fld"><label>Alamat Smesco *</label><input id="tj-alamat" placeholder="Alamat lengkap gudang Smesco Jakarta (dipakai di label WMS)"></div>
+    <div class="form-row" style="margin-top:8px">
+      <div class="fld"><label>Produk (stok Jayapura)</label><select id="tj-produk"></select></div>
+      <div class="fld"><label>Qty</label><input id="tj-qty" type="number" min="1" placeholder="0"></div>
+      <div class="fld" style="align-self:flex-end"><button class="btn" onclick="tambahItemTitipJual()">➕ Tambah</button></div>
+    </div>
+    <div style="overflow-x:auto"><table><thead><tr><th>SKU</th><th>Produk</th><th>Qty</th><th>Harga Jual Jakarta</th><th></th></tr></thead><tbody id="tj-items"></tbody></table></div>
+    <div class="fld" style="margin-top:8px"><label>Catatan</label><input id="tj-catatan" placeholder="Opsional"></div>
+    <button class="btn primary" id="tj-btn-buat" onclick="buatTitipJual()" style="margin-top:8px">🚛 Buat Surat Jalan &amp; Kirim ke WMS</button>
+  </div>
+  <div class="card">
+    <h2>Daftar Surat Jalan Konsinyasi</h2>
+    <div style="overflow-x:auto"><table><thead><tr><th>No.</th><th>Tanggal</th><th>Isi</th><th>Status</th><th>Aksi</th></tr></thead><tbody id="tj-list"></tbody></table></div>
+  </div>
+</div>
+
 <div id="page-po" class="page">
   <div class="card">
     <h2>Buat PO (Pre-Order / Pesanan)</h2>
@@ -1539,7 +1663,7 @@ let cartMode = 'tunai'; // 'tunai' | 'kredit'
 let editProdukId = null;
 let editCustomerId = null;
 
-const TIPE_DISKON_DEFAULT = { umum:0, reseller:5, agen:10, distributor:15, konsinyasi_toko:0 };
+const TIPE_DISKON_DEFAULT = { umum:0, reseller:0, reseller_pro:0, agen:0, distributor:0, konsinyasi_toko:0 }; // dikosongkan: perbedaan sudah lewat harga per tipe
 
 /* =====================================================================
    PENGATURAN HEADER & FOOTER — Struk, Faktur, Surat Jalan
@@ -1748,6 +1872,9 @@ function _migrasiDB(){
   if(!DB.customers) DB.customers=[];
   if(!DB.followup) DB.followup=[];
   if(!DB.pembayaran) DB.pembayaran=[];
+  if(!DB.mutasi_smesco) DB.mutasi_smesco=[];
+  if(!DB.titip_jual) DB.titip_jual=[];
+  if(!DB.permintaan_smesco) DB.permintaan_smesco=[];
   if(!DB._noCounter) DB._noCounter=0;
   if(DB.produk) DB.produk.forEach(p=>{ if(p.stokReserved===undefined||p.stokReserved===null) p.stokReserved=0; });
   getSettings();
@@ -1803,6 +1930,19 @@ async function initPOSWithFirebase(){
     window.firebaseStartListener((cloudData)=>{
       // Hanya update bagian produk (stok) dari cloud — jangan overwrite semua
       // karena POS mungkin sedang di-edit
+      if(cloudData && Array.isArray(cloudData.mutasi_smesco)){
+        mergeMutasiSmesco(cloudData.mutasi_smesco);
+        if(document.getElementById('page-kasir')?.classList.contains('active')) renderProdukGrid();
+        renderStokJakarta();
+      }
+      if(cloudData && Array.isArray(cloudData.permintaan_smesco)){
+        const lok=new Map((DB.permintaan_smesco||[]).map(x=>[x.id,x]));
+        DB.permintaan_smesco=cloudData.permintaan_smesco.map(c=>{ const l=lok.get(c.id); lok.delete(c.id); return (l&&String(l.updatedAt||'')>String(c.updatedAt||''))?l:c; }).concat(Array.from(lok.values()));
+        renderPermintaanSmesco();
+      }
+      if(cloudData && Array.isArray(cloudData.titip_jual)){
+        mergeTitipJual(cloudData.titip_jual); renderTitipJual(); mulaiPantauTitipJual();
+      }
       if(cloudData && cloudData.produk){
         const aktiveSesiEdit = document.querySelector('input:focus, select:focus');
         if(!aktiveSesiEdit){
@@ -1845,6 +1985,7 @@ async function initPOSWithFirebase(){
     });
   }
 
+  mulaiPantauTitipJual();
   // Mulai realtime listener WMS → POS
   if(typeof window.firebaseStartWMSListener === 'function'){
     // Normalisasi SKU: trim spasi & samakan huruf besar/kecil agar pencocokan
@@ -1936,14 +2077,357 @@ function getCustomer(id){ return DB.customers.find(x=>x.id===id); }
 /* Harga 3-tier: Eceran (default), Reseller, Grosir.
    Tipe customer 'agen' -> Grosir, 'reseller' -> Reseller, lainnya -> Eceran.
    Jika harga tier belum diisi (0/kosong), otomatis fallback ke Harga Eceran. */
-function hargaUntukTipe(p, tipe){
+function hargaUntukTipe(p, tipe, gudang){
   if(!p) return 0;
+  if(gudang==='jakarta') return hargaJakartaTipe(p,tipe);
+  // Kunci tipe lama dipertahankan (umum, reseller, agen, distributor) supaya data customer lama aman.
   if(tipe==='agen') return (p.hargaGrosir>0) ? p.hargaGrosir : p.harga;
   if(tipe==='reseller') return (p.hargaReseller>0) ? p.hargaReseller : p.harga;
+  if(tipe==='reseller_pro') return (p.hargaResellerPro>0) ? p.hargaResellerPro : p.harga;
+  if(tipe==='distributor') return (p.hargaDistributor>0) ? p.hargaDistributor : p.harga;
   return p.harga;
 }
-function hargaUntukCustomer(p, cust){ return hargaUntukTipe(p, cust ? cust.tipe : 'umum'); }
-function tierLabel(tipe){ if(tipe==='agen') return 'Grosir'; if(tipe==='reseller') return 'Reseller'; return 'Eceran'; }
+function hargaUntukCustomer(p, cust, gudang){ return hargaUntukTipe(p, cust ? cust.tipe : 'umum', gudang); }
+
+/* =====================================================================
+   GUDANG JAKARTA (SMESCO) — Bagian A
+   Stok Jakarta = jumlah buku mutasi_smesco (append-only, 1 dokumen per
+   mutasi) sehingga 2 kasir tidak saling menimpa angka stok.
+   Penjualan gudang Jakarta TIDAK masuk outbound_queue WMS.
+   ===================================================================== */
+const TIPE_MATRIX=['umum','reseller','reseller_pro','agen','distributor'];
+function hargaListJakarta(p){ if(!p) return 0; const mj=(p.hargaMatrix&&p.hargaMatrix.jakarta)||{}; if(Number(mj.umum)>0) return Number(mj.umum); const h=((getSettings().smesco||{}).harga||{})[_skuKey(p.sku||p.id)]; return Number(h)>0?Number(h):0; }
+function hargaJakartaTipe(p,tipe){
+  const k=TIPE_MATRIX.includes(tipe)?tipe:'umum', m=p.hargaMatrix||{};
+  const j=m.jakarta?Number(m.jakarta[k]):0; if(j>0) return j;
+  if(k==='umum'){ const l=hargaListJakarta(p); if(l>0) return l; }
+  const jp=m.jayapura?Number(m.jayapura[k]):0; if(jp>0) return jp;
+  return hargaUntukTipe(p,tipe); // harga lama (Jayapura) -> p.harga
+}
+let cartGudang='jayapura';
+function _skuKey(v){ return String(v==null?'':v).trim().toUpperCase(); }
+let _smCache={ref:null,n:-1,map:{}};
+function stokSmescoMap(){
+  const arr=DB.mutasi_smesco||[];
+  if(_smCache.ref===arr&&_smCache.n===arr.length) return _smCache.map;
+  const map={}; arr.forEach(m=>{ const k=_skuKey(m.sku); map[k]=(map[k]||0)+(Number(m.qty)||0); });
+  _smCache={ref:arr,n:arr.length,map}; return map;
+}
+function stokSmesco(p){ return Math.max(0,stokSmescoMap()[_skuKey(p.sku||p.id)]||0); }
+function getStokGudang(p){ return cartGudang==='jakarta'?stokSmesco(p):getStokTersedia(p); }
+// jenis: titip_masuk | jual_online | jual_smesco | keluar_lain | retur_customer | penyesuaian
+function catatMutasiSmesco(p,qty,jenis,ref,catatan){
+  if(!DB.mutasi_smesco) DB.mutasi_smesco=[];
+  const sku=p.sku||p.id;
+  const id=ref?String(jenis+'_'+ref+'_'+_skuKey(sku)).replace(/[\/\s]+/g,'_'):uid();
+  if(DB.mutasi_smesco.some(m=>m.id===id)) return false;
+  const s=(typeof getSession==='function')?getSession():null;
+  DB.mutasi_smesco.push({id,tgl:new Date().toISOString(),sku,nama:p.nama,qty:Number(qty)||0,jenis,ref:ref||'',catatan:catatan||'',biayaFulfillment:0,oleh:s?s.nama:'—'});
+  return true;
+}
+function mergeMutasiSmesco(cloudArr){
+  const ids=new Set(cloudArr.map(m=>m.id));
+  DB.mutasi_smesco=cloudArr.concat((DB.mutasi_smesco||[]).filter(m=>!ids.has(m.id)));
+}
+function setCartGudang(g){
+  if(g===cartGudang) return;
+  if(cart.length>0 && !confirm('Mengganti gudang akan mengosongkan keranjang. Lanjutkan?')) return;
+  cart=[]; cartGudang=g;
+  document.getElementById('gd-jayapura').className='tab-btn'+(g==='jayapura'?' active':'');
+  document.getElementById('gd-jakarta').className='tab-btn'+(g==='jakarta'?' active':'');
+  document.getElementById('gudang-banner').style.display=g==='jakarta'?'block':'none';
+  renderProdukGrid(); renderKeranjang();
+}
+function renderStokJakarta(){
+  const tb=document.getElementById('sj-tbody'); if(!tb) return;
+  const sel=document.getElementById('sj-produk');
+  if(sel){ const cur=sel.value;
+    sel.innerHTML=DB.produk.slice().sort((a,b)=>String(a.nama).localeCompare(String(b.nama))).map(p=>`<option value="${p.id}">${p.sku||''} — ${p.nama}</option>`).join('');
+    if(cur) sel.value=cur; }
+  const rows=DB.produk.filter(p=>stokSmesco(p)>0);
+  tb.innerHTML=rows.length?rows.map(p=>`<tr><td>${p.sku||''}</td><td>${p.nama}</td><td><b>${stokSmesco(p)}</b> ${p.satuan||''}</td></tr>`).join(''):'<tr><td colspan="3" style="color:#aaa">Belum ada stok di Smesco</td></tr>';
+  const mt=document.getElementById('sj-mutasi');
+  if(mt) mt.innerHTML=(DB.mutasi_smesco||[]).slice().sort((a,b)=>String(b.tgl).localeCompare(String(a.tgl))).slice(0,20).map(m=>`<tr><td>${String(m.tgl||'').slice(0,16).replace('T',' ')}</td><td>${m.sku||''}</td><td>${m.jenis}</td><td>${m.qty>0?'+':''}${m.qty}</td><td>${m.ref||''} ${m.catatan||''}</td><td>${m.oleh||''}</td></tr>`).join('');
+}
+function simpanPenyesuaianJakarta(){
+  const p=getProduk(document.getElementById('sj-produk').value);
+  const qty=parseInt(document.getElementById('sj-qty').value,10);
+  const cat=document.getElementById('sj-cat').value.trim();
+  if(!p){toast('Pilih produk dulu!');return;}
+  if(!qty){toast('Isi qty (positif = tambah, negatif = kurang).');return;}
+  if(!cat){toast('Isi catatan penyesuaian (mis. stok awal / koreksi rekonsiliasi).');return;}
+  if(qty<0&&-qty>stokSmesco(p)){toast('Pengurangan melebihi stok Smesco ('+stokSmesco(p)+').');return;}
+  catatMutasiSmesco(p,qty,'penyesuaian','',cat);
+  saveDB();
+  document.getElementById('sj-qty').value=''; document.getElementById('sj-cat').value='';
+  renderStokJakarta(); toast('Penyesuaian stok Jakarta tersimpan.');
+}
+const _renderTabelProdukAsli=renderTabelProduk;
+renderTabelProduk=function(){ _renderTabelProdukAsli.apply(this,arguments); renderStokJakarta(); };
+
+/* =====================================================================
+   BAGIAN B — SURAT JALAN KONSINYASI (titip jual ke Smesco, lewat WMS)
+   Bukan transaksi: tidak masuk DB.transaksi, tidak ada omzet/piutang.
+   Stok Jayapura berkurang di WMS (outbound luar_kota). Stok Smesco di POS
+   bertambah HANYA saat WMS menandai outbound 'done' (semua paket scan-out).
+   ===================================================================== */
+
+/* =====================================================================
+   DOKUMEN 2 — PERMINTAAN PENGELUARAN BARANG KE SMESCO + BIAYA PACKING
+   Dibuat otomatis saat kasir Smesco menjual ke customer Sasagu (dokumen 1 = invoice).
+   Biaya packing: per dokumen, boleh kosong dulu, diisi nanti; jadi dasar tagihan Smesco ke Sasagu.
+   ===================================================================== */
+function buatPermintaanSmesco(trxId,cid,items){
+  if(!DB.permintaan_smesco) DB.permintaan_smesco=[];
+  const c=getCustomer(cid); if(!c){ toast('Customer kosong: surat permintaan ke Smesco tidak dibuat.',4000); return; }
+  const sm=getSettings().smesco||{}, id='PMS-'+trxId;
+  if(DB.permintaan_smesco.some(x=>x.id===id)) return;
+  const s=(typeof getSession==='function')?getSession():null;
+  DB.permintaan_smesco.push({id,trxId,tgl:new Date().toISOString(),customerId:cid,namaCustomer:c.toko||c.nama,hpCustomer:c.hp||'',alamatTujuan:c.alamat||'',
+    items:items.map(i=>({sku:i.sku,nama:i.nama,qty:i.qty})),biayaPacking:Number(sm.packingDefault)||0,status:'diminta',oleh:s?s.nama:'—',updatedAt:new Date().toISOString()});
+  saveDB(); renderPermintaanSmesco();
+  toast('Dokumen 2 (permintaan ke Smesco) '+id+' dibuat.',4000);
+}
+function setBiayaPacking(id,v){ const d=(DB.permintaan_smesco||[]).find(x=>x.id===id); if(!d) return; d.biayaPacking=Math.max(0,Number(v)||0); d.updatedAt=new Date().toISOString(); saveDB(); renderPermintaanSmesco(); }
+function setStatusPermintaan(id,v){ const d=(DB.permintaan_smesco||[]).find(x=>x.id===id); if(!d) return; d.status=v; d.updatedAt=new Date().toISOString(); saveDB(); renderPermintaanSmesco(); }
+function cetakPermintaanSmesco(id){
+  const d=(DB.permintaan_smesco||[]).find(x=>x.id===id); if(!d) return;
+  const sm=getSettings().smesco||{}, br=getSettings().brand||{};
+  const rows=d.items.map(i=>`<tr><td>${_esc(i.sku)}</td><td>${_esc(i.nama)}</td><td style="text-align:right">${i.qty}</td></tr>`).join('');
+  const w=window.open('','_blank'); if(!w){ toast('Pop-up diblokir browser.'); return; }
+  w.document.write(`<html><head><title>${_esc(d.id)}</title><style>body{font-family:Arial;padding:24px;font-size:13px}table{width:100%;border-collapse:collapse;margin:12px 0}td,th{border:1px solid #999;padding:6px;text-align:left}</style></head><body>
+  <h2>${d.jenis==='retur'?'SURAT PEMBERITAHUAN RETUR BARANG':'SURAT PERMINTAAN PENGELUARAN BARANG'}</h2><b>${_esc(br.nama||'Sasagu')}</b> → Smesco Jakarta${sm.pic?' (u.p. '+_esc(sm.pic)+')':''}<br>No: <b>${_esc(d.id)}</b> | Tanggal: ${String(d.tgl).slice(0,10)} | Ref. Invoice: ${_esc(d.trxId)}
+  ${d.jenis==='retur'?'<p>Barang berikut dikembalikan oleh customer kami dalam <b>kondisi baik</b> dan akan diterima kembali ke gudang Smesco. Mohon dicatat sebagai stok titipan Sasagu:</p>':'<p>Mohon barang titipan berikut dikeluarkan dari stok Sasagu dan dikirim ke alamat customer kami:</p>'}
+  <p>${d.jenis==='retur'?'Asal retur: ':'Tujuan: '}<b>${_esc(d.namaCustomer)}</b> — ${_esc(d.hpCustomer)}<br>${_esc(d.alamatTujuan)||'(alamat belum diisi)'}</p>
+  <table><tr><th>SKU</th><th>Produk</th><th>Qty</th></tr>${rows}</table>
+  <p>Biaya pengepakan/packing: <b>${d.biayaPacking>0?fmt(d.biayaPacking):'(ditentukan kemudian)'}</b> (dasar penagihan Smesco ke Sasagu)</p>
+  <br><br><table style="border:none"><tr><td style="border:none">Hormat kami,<br><br><br>${_esc(d.oleh)}</td><td style="border:none">Diterima Smesco,<br><br><br>(................)</td></tr></table>
+  <script>window.print()<\/script></body></html>`); w.document.close();
+}
+function renderPermintaanSmesco(){
+  const host=document.getElementById('sm-tab-minta'); if(!host) return;
+  let card=document.getElementById('card-permintaan-smesco');
+  if(!card){ card=document.createElement('div'); card.className='card'; card.id='card-permintaan-smesco';
+    card.innerHTML=`<h2>📨 Permintaan Pengeluaran ke Smesco</h2><div class="info-box">Dibuat otomatis saat Kasir Smesco menjual ke customer Sasagu. Isi biaya packing per dokumen (boleh nanti) sebagai dasar tagihan Smesco.</div><div id="pms-rekap" style="margin:6px 0;font-weight:600"></div><div style="overflow-x:auto"><table><thead><tr><th>No.</th><th>Tanggal</th><th>Customer &amp; alamat tujuan</th><th>Isi</th><th>Biaya packing (Rp)</th><th>Status</th><th></th></tr></thead><tbody id="pms-tbody"></tbody></table></div>`;
+    host.appendChild(card); }
+  const list=(DB.permintaan_smesco||[]).slice().sort((a,b)=>String(b.tgl).localeCompare(String(a.tgl)));
+  const bln=new Date().toISOString().slice(0,7), tot=list.filter(d=>String(d.tgl).slice(0,7)===bln).reduce((a,d)=>a+(d.biayaPacking||0),0);
+  document.getElementById('pms-rekap').textContent='Total biaya packing bulan ini (tagihan Smesco ke Sasagu): '+fmt(tot);
+  document.getElementById('pms-tbody').innerHTML=list.length?list.map(d=>`<tr><td><span class="sku-chip">${_esc(d.id)}</span>${d.jenis==='retur'?'<br><span class="badge red">↩️ Retur · refund '+fmt(d.refund)+'</span>':''}</td><td>${String(d.tgl).slice(0,10)}</td><td><b>${_esc(d.namaCustomer)}</b><br><small>${_esc(d.alamatTujuan)||'⚠️ alamat belum diisi'}</small></td><td style="max-width:240px">${d.items.map(i=>_esc(i.nama)+' ×'+i.qty).join(', ')}</td>
+    <td><input type="number" min="0" value="${d.biayaPacking||''}" placeholder="0" style="width:100px" onchange="setBiayaPacking('${d.id}',this.value)"></td>
+    <td><select onchange="setStatusPermintaan('${d.id}',this.value)"><option value="diminta"${d.status==='diminta'?' selected':''}>Diminta</option><option value="dikirim"${d.status==='dikirim'?' selected':''}>Sudah dikirim Smesco</option></select></td>
+    <td><button class="btn sm" onclick="cetakPermintaanSmesco('${d.id}')">🖨️ Cetak</button></td></tr>`).join(''):'<tr><td colspan="7" style="color:#aaa">Belum ada permintaan</td></tr>';
+}
+/* TEMPLATE DATA SMESCO di Setting: isi sekali, simpan, edit kapan saja */
+function ensureSmescoSettingCard(){ return;
+  const a=document.getElementById('set-nama'); if(!a||document.getElementById('card-set-smesco')) return;
+  const host=a.closest('.card')||a.parentNode; const sm=getSettings().smesco||{};
+  const card=document.createElement('div'); card.className='card'; card.id='card-set-smesco';
+  card.innerHTML=`<h2>🏢 Template Smesco Jakarta</h2><div class="info-box">Diisi sekali, otomatis terisi di Titip Jual &amp; surat permintaan. Bisa diedit kapan saja.</div>
+  <div class="form-row"><div class="fld"><label>PIC / Penerima</label><input id="set-sm-pic" value="${_esc(sm.pic||'')}"></div><div class="fld"><label>No. HP</label><input id="set-sm-hp" value="${_esc(sm.hp||'')}"></div></div>
+  <div class="fld"><label>Alamat Smesco</label><textarea id="set-sm-alamat" rows="2">${_esc(sm.alamat||'')}</textarea></div>
+  <div class="form-row"><div class="fld"><label>Potongan konsinyasi (%)</label><input id="set-sm-pot" type="number" value="${sm.potongan||25}"></div><div class="fld"><label>Biaya packing default per dokumen (Rp, opsional)</label><input id="set-sm-pack" type="number" value="${sm.packingDefault||''}" placeholder="kosong = ditentukan nanti"></div></div>
+  <button class="btn primary" onclick="simpanSettingSmesco()">💾 Simpan Template Smesco</button>`;
+  host.parentNode.insertBefore(card,host.nextSibling);
+}
+function simpanSettingSmesco(){
+  const v=id=>document.getElementById(id).value.trim();
+  getSettings().smesco=Object.assign(getSettings().smesco||{},{pic:v('set-sm-pic'),hp:v('set-sm-hp'),alamat:v('set-sm-alamat'),potongan:Number(v('set-sm-pot'))||25,packingDefault:Number(v('set-sm-pack'))||0});
+  saveDB(); toast('Template Smesco tersimpan.');
+}
+const _gotoPageSm=gotoPage; gotoPage=function(){ const r=_gotoPageSm.apply(this,arguments); try{ensureSmescoSettingCard();renderPermintaanSmesco();}catch(e){console.warn(e);} return r; };
+const _renderStokJktSm=renderStokJakarta; renderStokJakarta=function(){ _renderStokJktSm.apply(this,arguments); renderPermintaanSmesco(); };
+
+
+function renderDaftarHargaJakarta(){
+  const q=(document.getElementById('hj-cari').value||'').toLowerCase(), m=(getSettings().smesco||{}).harga||{};
+  document.getElementById('hj-tbody').innerHTML=DB.produk.filter(p=>p.sku&&(!q||(p.sku+' '+p.nama).toLowerCase().includes(q))).sort((a,b)=>String(a.nama).localeCompare(String(b.nama)))
+   .map(p=>`<tr><td>${_esc(p.sku)}</td><td>${_esc(p.nama)}</td><td style="color:#888">${fmt(p.harga)}</td><td><input type="number" min="0" style="width:120px" value="${hargaListJakarta(p)||''}" placeholder="belum diatur" onchange="setHargaJakarta('${_esc(p.sku)}',this.value)"></td></tr>`).join('')||'<tr><td colspan="4" style="color:#aaa">Tidak ada produk</td></tr>';
+}
+function setHargaJakarta(sku,v){ const p=DB.produk.find(x=>_skuKey(x.sku)===_skuKey(sku)); if(!p) return; const n=Math.max(0,Number(v)||0); const hm=p.hargaMatrix||{}; p.hargaMatrix=Object.assign({},hm,{jakarta:Object.assign({},hm.jakarta||{},{umum:n})}); const sm=(getSettings().smesco||{}); if(sm.harga) delete sm.harga[_skuKey(sku)]; saveDB(); toast('Harga eceran Jakarta tersimpan.',1200); }
+function isiFormTemplateSmesco(){ const sm=getSettings().smesco||{}; [['set-sm-pic',sm.pic],['set-sm-hp',sm.hp],['set-sm-alamat',sm.alamat],['set-sm-pot',sm.potongan||25],['set-sm-pack',sm.packingDefault||'']].forEach(([id,v])=>{const e=document.getElementById(id); if(e) e.value=v==null?'':v;}); }
+function setSmescoTab(t){
+  if(t==='tmpl'){ isiFormTemplateSmesco(); renderDaftarHargaJakarta(); }
+  ['stok','minta','tmpl'].forEach(k=>{ document.getElementById('sm-tab-'+k).style.display=k===t?'block':'none'; document.getElementById('smt-'+k).className='tab-btn'+(k===t?' active':''); });
+  if(t==='minta') renderPermintaanSmesco(); else renderStokJakarta();
+}
+const _renderStokJkt2=renderStokJakarta; renderStokJakarta=function(){
+  _renderStokJkt2.apply(this,arguments);
+  const r=document.getElementById('sj-ringkas'); if(!r) return;
+  const rows=DB.produk.filter(p=>stokSmesco(p)>0), tot=rows.reduce((a,p)=>a+stokSmesco(p),0);
+  const chip=(l,v)=>`<div style="background:#F5F3FF;border-radius:10px;padding:8px 14px"><div style="font-size:11px;color:#6b5aa8">${l}</div><div style="font-size:20px;font-weight:700;color:#7C3AED">${v}</div></div>`;
+  r.innerHTML=chip('Jenis produk',rows.length)+chip('Total pcs',tot.toLocaleString('id-ID'))+chip('Permintaan belum dikirim',(DB.permintaan_smesco||[]).filter(d=>d.status==='diminta').length);
+};
+const _gotoPageSm2=gotoPage; gotoPage=function(id){ const r=_gotoPageSm2.apply(this,arguments); if(id==='smesco') try{renderStokJakarta();}catch(e){console.warn(e);} return r; };
+
+
+/* RETUR BARANG SMESCO (dokumen 3): customer salah beli → uang kembali, syarat barang BAIK, stok kembali ke Smesco */
+function buatReturSmesco(trx,items,refund,alasan,ket){
+  if(!DB.permintaan_smesco) DB.permintaan_smesco=[];
+  const c=getCustomer(trx.customerId)||{}, s=(typeof getSession==='function')?getSession():null;
+  DB.permintaan_smesco.push({id:'PRS-'+trx.id+'-'+uid().slice(-4),jenis:'retur',trxId:trx.id,tgl:new Date().toISOString(),customerId:trx.customerId||'',namaCustomer:c.toko||c.nama||'Customer',hpCustomer:c.hp||'',alamatTujuan:c.alamat||'',
+    items,refund,alasan:alasan||'',ket:ket||'',biayaPacking:0,status:'diminta',oleh:s?s.nama:'—',updatedAt:new Date().toISOString()});
+  renderPermintaanSmesco();
+}
+const _cariReturJkt=cariTransaksiRetur; cariTransaksiRetur=function(){
+  _cariReturJkt.apply(this,arguments);
+  const o=document.getElementById('rc-jkt-box'); if(o) o.remove();
+  if(returTrxSelected&&returTrxSelected.gudangId==='jakarta') document.getElementById('rc-items-list').insertAdjacentHTML('beforebegin',
+   '<div id="rc-jkt-box" class="warn-box" style="margin:8px 0">🏢 <b>Invoice dari stok Smesco.</b> Uang customer dikembalikan <b>hanya jika barang dalam kondisi baik</b>. Barang kembali ke stok Smesco dan sistem membuat surat pemberitahuan retur ke Smesco.<br><label style="display:flex;gap:6px;align-items:center;margin-top:6px"><input type="checkbox" id="rc-kondisi-baik"> Barang sudah diperiksa: kondisi BAIK, kemasan utuh</label></div>');
+};
+const _resetReturJkt=resetReturCustomer; resetReturCustomer=function(){ _resetReturJkt.apply(this,arguments); const o=document.getElementById('rc-jkt-box'); if(o) o.remove(); };
+
+let tjDraft=[];
+const _tjWatch={};
+const TJ_STATUS={menunggu_wms:['⏳ Diproses WMS','badge amber'],dikirim:['✅ Dikirim (scan-out WMS)','badge blue'],batal:['❌ Dibatalkan WMS','badge red'],gagal_kirim:['⚠️ Gagal kirim ke WMS','badge red']};
+function _esc(v){ return String(v==null?'':v).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+function smescoPotonganPersen(){ const x=getSettings().smesco; return (x&&Number(x.potongan)>0)?Number(x.potongan):25; }
+function ambilCustSmesco(){
+  let c=(DB.customers||[]).find(x=>x.gudangSmesco);
+  if(!c){ c={id:'cust_smesco',nama:'Smesco Jakarta',toko:'Smesco Jakarta',hp:'',email:'',alamat:'',tipe:'umum',diskon:0,gudangSmesco:true}; DB.customers.push(c); }
+  return c;
+}
+function mergeTitipJual(cloudArr){
+  const lokal=new Map((DB.titip_jual||[]).map(x=>[x.id,x]));
+  const hasil=cloudArr.map(c=>{ const l=lokal.get(c.id); lokal.delete(c.id); return (l&&String(l.updatedAt||'')>String(c.updatedAt||''))?l:c; });
+  DB.titip_jual=hasil.concat(Array.from(lokal.values()));
+}
+function renderTitipJual(){
+  const sel=document.getElementById('tj-produk'); if(!sel) return;
+  const cur=sel.value;
+  sel.innerHTML=DB.produk.filter(p=>getStokTersedia(p)>0).sort((a,b)=>String(a.nama).localeCompare(String(b.nama)))
+    .map(p=>`<option value="${p.id}">${_esc(p.sku||'')} — ${_esc(p.nama)} (stok ${getStokTersedia(p)})</option>`).join('');
+  if(cur) sel.value=cur;
+  const _sm=getSettings().smesco||{}, _c0=(DB.customers||[]).find(x=>x.gudangSmesco)||{}, c={alamat:_sm.alamat||_c0.alamat,hp:_sm.hp||_c0.hp,pic:_sm.pic||_c0.pic};
+  if(c.alamat||c.hp||c.pic){ [['tj-alamat',c.alamat],['tj-hp',c.hp],['tj-pic',c.pic]].forEach(([id,v])=>{ const e=document.getElementById(id); if(e&&!e.value&&v) e.value=v; }); }
+  document.getElementById('tj-items').innerHTML=tjDraft.length?tjDraft.map((d,i)=>{ const p=getProduk(d.pid); if(!p) return '';
+    return `<tr><td>${_esc(p.sku||'')}</td><td>${_esc(p.nama)}</td><td>${d.qty} ${_esc(p.satuan||'')}</td><td>${hargaListJakarta(p)>0?fmt(hargaListJakarta(p)):'<span style="color:#c0392b">⚠️ Belum diatur</span>'}</td><td><button class="btn sm" onclick="hapusItemTitipJual(${i})">✕</button></td></tr>`; }).join('')
+    :'<tr><td colspan="5" style="color:#aaa">Belum ada produk</td></tr>';
+  const list=(DB.titip_jual||[]).slice().sort((a,b)=>String(b.tgl).localeCompare(String(a.tgl)));
+  document.getElementById('tj-list').innerHTML=list.length?list.map(sj=>{
+    const st=TJ_STATUS[sj.status]||[sj.status,'badge gray'];
+    const isi=sj.items.map(it=>`${_esc(it.nama)} ×${it.qty}`).join(', ');
+    return `<tr><td><span class="sku-chip">${_esc(sj.id)}</span><br><small>${_esc(sj.noOutbond||'')}</small></td><td>${String(sj.tgl).slice(0,10)}</td><td style="max-width:320px">${isi}</td><td><span class="${st[1]}">${st[0]}</span>${sj.wmsStatus&&sj.status==='menunggu_wms'?`<br><small>WMS: ${_esc(sj.wmsStatus)}</small>`:''}</td>
+      <td><button class="btn sm" onclick="cetakSJK('${sj.id}')">🖨️ Cetak</button>${sj.status==='gagal_kirim'?` <button class="btn sm amber" onclick="kirimUlangTitipJual('${sj.id}')">🔁 Kirim ulang</button>`:''}</td></tr>`; }).join('')
+    :'<tr><td colspan="5" style="color:#aaa">Belum ada surat jalan</td></tr>';
+}
+function tambahItemTitipJual(){
+  const p=getProduk(document.getElementById('tj-produk').value);
+  const qty=parseInt(document.getElementById('tj-qty').value,10);
+  if(!p){toast('Pilih produk dulu!');return;}
+  if(!qty||qty<1){toast('Isi qty minimal 1.');return;}
+  if(!p.sku){toast('Produk ini belum punya SKU, WMS butuh SKU.');return;}
+  if(!(hargaListJakarta(p)>0)){toast('Harga Jakarta produk ini belum diatur. Isi dulu di Smesco Jakarta → Template & Harga.',5000);return;}
+  const ex=tjDraft.find(d=>d.pid===p.id), total=(ex?ex.qty:0)+qty;
+  if(total>getStokTersedia(p)){toast('Melebihi stok Jayapura yang tersedia ('+getStokTersedia(p)+').');return;}
+  if(ex) ex.qty=total; else tjDraft.push({pid:p.id,qty});
+  document.getElementById('tj-qty').value=''; renderTitipJual();
+}
+function hapusItemTitipJual(i){ tjDraft.splice(i,1); renderTitipJual(); }
+async function kirimTitipJualKeWMS(sj){
+  const sess=(typeof getSession==='function')?getSession():null;
+  const cfg=PENGIRIMAN_CONFIG.luar_kota;
+  const pg={jenis:'luar_kota',jenisLabel:cfg.label,kemasan:'template_baku',kemasanLabel:cfg.templateLabel,templateBaku:true};
+  const pn=sj.penerima||{};
+  const r=await window.posSyncOutboundToWMS(sj.id, sj.items.map(i=>({sku:i.sku,nama:i.nama,qty:i.qty})), sess?sess.nama:'Kasir', 'luar_kota', sj.customerId, pg, {nama:pn.nama,toko:'Smesco Jakarta',pic:pn.pic,hp:pn.hp,alamat:pn.alamat});
+  sj.updatedAt=new Date().toISOString();
+  if(r&&r.id){ sj.outboundId=r.id; sj.noOutbond=r.noOutbond; sj.status='menunggu_wms'; saveDB(); pantauSatuTitipJual(sj); return true; }
+  sj.status='gagal_kirim'; saveDB(); return false;
+}
+async function buatTitipJual(){
+  if(!tjDraft.length){toast('Tambah produk dulu!');return;}
+  const alamat=document.getElementById('tj-alamat').value.trim();
+  if(!alamat){toast('Isi alamat Smesco dulu (dipakai di label pengiriman WMS).');return;}
+  for(const d of tjDraft){ const p=getProduk(d.pid); if(p&&!(hargaListJakarta(p)>0)){toast('Harga Jakarta '+p.nama+' belum diatur.');return;} if(!p||d.qty>getStokTersedia(p)){toast('Stok Jayapura tidak cukup untuk '+(p?p.nama:'produk')+'.');return;} }
+  if(typeof window.posSyncOutboundToWMS!=='function'){toast('Koneksi WMS belum siap, coba lagi sebentar.');return;}
+  const btn=document.getElementById('tj-btn-buat'); btn.disabled=true;
+  try{
+    const pic=document.getElementById('tj-pic').value.trim(), hp=document.getElementById('tj-hp').value.trim();
+    const cust=ambilCustSmesco();
+    { const sm=getSettings().smesco=getSettings().smesco||{}; sm.pic=pic; sm.hp=hp; sm.alamat=alamat; }
+    cust.alamat=alamat; cust.hp=hp; cust.pic=pic; cust.nama=pic?('Smesco Jakarta — '+pic):'Smesco Jakarta';
+    const now=new Date(); let no;
+    try{ const q=await window.firebaseGetNextSjkSeq(); no=`SJK-${q.ym.slice(2)}-${String(q.seq).padStart(4,'0')}`; }
+    catch(e){ console.warn('Counter SJK gagal, pakai nomor berbasis waktu:',e); no='SJK-'+now.toISOString().slice(2,19).replace(/[-:T]/g,''); }
+    const items=tjDraft.map(d=>{ const p=getProduk(d.pid); return {pid:p.id,sku:p.sku,nama:p.nama,qty:d.qty,satuan:p.satuan||'pcs',hargaJual:hargaListJakarta(p)}; });
+    const sess=(typeof getSession==='function')?getSession():null;
+    const sj={id:no,tgl:now.toISOString(),items,catatan:document.getElementById('tj-catatan').value.trim(),customerId:cust.id,
+      penerima:{nama:cust.nama,pic,hp,alamat},status:'menunggu_wms',dibuatOleh:sess?sess.nama:'Kasir',updatedAt:now.toISOString()};
+    if(!DB.titip_jual) DB.titip_jual=[];
+    DB.titip_jual.push(sj); saveDB();
+    const ok=await kirimTitipJualKeWMS(sj);
+    tjDraft=[]; document.getElementById('tj-catatan').value='';
+    toast(ok?('Surat jalan '+no+' dibuat & dikirim ke WMS.'):('Surat jalan '+no+' tersimpan, tapi gagal dikirim ke WMS. Tekan "Kirim ulang".'),5000);
+    renderTitipJual();
+  } finally { btn.disabled=false; }
+}
+async function kirimUlangTitipJual(id){
+  const sj=(DB.titip_jual||[]).find(x=>x.id===id); if(!sj||sj.status!=='gagal_kirim') return;
+  const ok=await kirimTitipJualKeWMS(sj);
+  toast(ok?'Berhasil dikirim ke WMS.':'Masih gagal. Cek koneksi lalu coba lagi.'); renderTitipJual();
+}
+function pantauSatuTitipJual(sj){
+  if(!sj||!sj.outboundId||_tjWatch[sj.id]||typeof window.firebaseWatchOutbound!=='function') return;
+  _tjWatch[sj.id]=window.firebaseWatchOutbound(sj.outboundId,(o)=>terapkanStatusWMS(sj.id,o))||true;
+}
+function mulaiPantauTitipJual(){ (DB.titip_jual||[]).filter(x=>x.status==='menunggu_wms'&&x.outboundId).forEach(pantauSatuTitipJual); }
+function _stopPantau(id){ const u=_tjWatch[id]; if(typeof u==='function'){ try{u();}catch(e){} } delete _tjWatch[id]; }
+function terapkanStatusWMS(id,o){
+  const sj=(DB.titip_jual||[]).find(x=>x.id===id); if(!sj) return;
+  let berubah=false;
+  if(sj.wmsStatus!==o.status){ sj.wmsStatus=o.status; berubah=true; }
+  if(o.status==='done'&&sj.status!=='dikirim'){
+    sj.items.forEach(it=>{
+      const p=getProduk(it.pid)||DB.produk.find(x=>_skuKey(x.sku)===_skuKey(it.sku));
+      catatMutasiSmesco(p||{sku:it.sku,nama:it.nama},it.qty,'titip_masuk',sj.id,'Scan-out WMS '+(sj.noOutbond||''));
+    });
+    sj.status='dikirim'; sj.tglScanOut=o.tglHandover||new Date().toISOString(); berubah=true; _stopPantau(id);
+  } else if(o.status==='batal'&&sj.status!=='batal'){
+    sj.status='batal'; sj.alasanBatal=o.alasanBatal||''; berubah=true; _stopPantau(id);
+  }
+  if(berubah){
+    sj.updatedAt=new Date().toISOString(); saveDB(); renderTitipJual();
+    if(document.getElementById('page-kasir')?.classList.contains('active')) renderProdukGrid();
+  }
+}
+function cetakSJK(id){
+  const sj=(DB.titip_jual||[]).find(x=>x.id===id); if(!sj) return;
+  const w=window.open('','_blank'); if(!w){toast('Popup diblokir browser. Izinkan popup untuk mencetak.');return;}
+  const br=getSettings().brand, pot=smescoPotonganPersen(), pen=sj.penerima||{};
+  const tgl=new Date(sj.tgl).toLocaleDateString('id-ID',{day:'2-digit',month:'long',year:'numeric'});
+  const totalQty=sj.items.reduce((a,b)=>a+b.qty,0), totalNilai=sj.items.reduce((a,b)=>a+b.qty*(b.hargaJual||0),0);
+  const noInv='INK-'+String(sj.id).replace(/^SJK-/,'');
+  const pic=(getSettings().smesco||{}).pic||'';
+  const kop=(judul,no)=>`<div class="kop"><div><div class="brand">SASAGU</div><div class="sub">Sagu Papua Gaya Hidup Masa Depan<br>${_esc(br.alamat||'')}${br.telp?' · '+_esc(br.telp):''}</div></div><div class="jdl"><div class="t">${judul}</div><div class="n">No. ${_esc(no)}</div><div class="sub">${tgl}</div></div></div>`;
+  const info=`<div class="info"><div><span>Kepada</span><b>${_esc(pen.nama||'Smesco Jakarta')}</b><br>${_esc(pen.alamat||'-')}<br>HP: ${_esc(pen.hp||'-')}</div><div><span>Referensi</span>Surat Jalan: <b>${_esc(sj.id)}</b>${sj.noOutbond?'<br>No. WMS: '+_esc(sj.noOutbond):''}</div></div>`;
+  const rowsSJ=sj.items.map((it,i)=>`<tr><td class="c">${i+1}</td><td>${_esc(it.sku)}</td><td>${_esc(it.nama)}</td><td class="r">${it.qty} ${_esc(it.satuan||'')}</td></tr>`).join('');
+  const rowsInv=sj.items.map((it,i)=>`<tr><td class="c">${i+1}</td><td>${_esc(it.sku)}</td><td>${_esc(it.nama)}</td><td class="r">${it.qty}</td><td class="r">${fmt(it.hargaJual)}</td><td class="r">${fmt(it.qty*(it.hargaJual||0))}</td></tr>`).join('');
+  w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${_esc(sj.id)}</title><style>
+  @page{size:A5 landscape;margin:7mm 9mm}*{box-sizing:border-box}
+  body{font-family:Arial,Helvetica,sans-serif;font-size:9.5px;color:#1a1a1a;margin:0;line-height:1.35}
+  .pg{page-break-after:always;border-top:3px solid #1D9E75;padding-top:6px}.pg:last-child{page-break-after:auto}
+  .kop{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;padding-bottom:6px;border-bottom:1px solid #ccc}
+  .brand{font-size:18px;font-weight:800;color:#1D9E75;letter-spacing:.5px}.sub{color:#666;font-size:8.5px}
+  .jdl{text-align:right}.jdl .t{font-size:12px;font-weight:800;letter-spacing:.3px}.jdl .n{font-size:10px;font-weight:700;color:#1D9E75;margin-top:2px}
+  .info{display:flex;gap:10px;margin:7px 0}.info>div{flex:1;border:1px solid #d6d6d6;border-radius:4px;padding:5px 8px}.info span{display:block;font-size:8px;text-transform:uppercase;color:#888;letter-spacing:.6px;margin-bottom:1px}
+  table{width:100%;border-collapse:collapse}th{background:#1D9E75;color:#fff;font-size:8.5px;text-transform:uppercase;padding:4px 6px;text-align:left}td{padding:3.5px 6px;border-bottom:1px solid #e3e3e3}
+  .r{text-align:right}.c{text-align:center;width:22px}tfoot td{font-weight:700;background:#f4f9f7;border-top:1.5px solid #1D9E75}
+  .note{border:1px dashed #aaa;border-radius:4px;padding:4px 8px;margin-top:6px;font-size:8.5px;color:#444}
+  ol{margin:3px 0 0 14px;padding:0}ol li{margin-bottom:1.5px}
+  .ttd{display:flex;gap:14px;margin-top:8px}.ttd>div{flex:1;text-align:center;font-size:9px}.ttd .sp{height:38px;display:flex;align-items:center;justify-content:center;color:#bbb;font-size:8px}.ttd .ln{border-top:1px solid #333;margin:0 14px;padding-top:2px;font-weight:700}
+  </style></head><body>
+  <div class="pg">${kop('SURAT JALAN KONSINYASI',sj.id)}${info}
+   <table><thead><tr><th class="c">No</th><th>SKU</th><th>Nama Produk</th><th class="r">Qty</th></tr></thead><tbody>${rowsSJ}</tbody><tfoot><tr><td colspan="3" class="r">Total Kuantitas</td><td class="r">${totalQty}</td></tr></tfoot></table>
+   <div class="note">Barang titipan, tetap milik Sasagu.${sj.catatan?' Catatan: '+_esc(sj.catatan):''}</div>
+   <div class="ttd"><div>Pengirim<div class="sp"></div><div class="ln">${_esc(sj.dibuatOleh||'Sasagu')}</div></div><div>Penerima Smesco<div class="sp"></div><div class="ln">${_esc(pic||'(nama jelas)')}</div></div></div></div>
+  <div class="pg">${kop('INVOICE',noInv)}${info}
+   <table><thead><tr><th class="c">No</th><th>SKU</th><th>Nama Produk</th><th class="r">Qty</th><th class="r">Harga Jual</th><th class="r">Jumlah</th></tr></thead><tbody>${rowsInv}</tbody><tfoot><tr><td colspan="3" class="r">Total</td><td class="r">${totalQty}</td><td></td><td class="r">${fmt(totalNilai)}</td></tr></tfoot></table>
+   <div class="note">Harga di atas belum dipotong biaya konsinyasi sebesar ${pot}%.${sj.catatan?' Catatan: '+_esc(sj.catatan):''}</div>
+   <div class="ttd"><div>Kasir<div class="sp"></div><div class="ln">${_esc(sj.dibuatOleh||'(nama jelas)')}</div></div><div>Supervisor<div class="sp"></div><div class="ln">(nama jelas)</div></div><div>Penerima (Smesco)<div class="sp"></div><div class="ln">${_esc(pic||'(nama jelas)')}</div></div></div></div>
+  </body></html>`);
+  w.document.close(); setTimeout(()=>{ try{w.print();}catch(e){} },400);
+}
+function tierLabel(tipe){ const m={agen:'Agen',reseller:'Reseller Pemula',reseller_pro:'Reseller Pro',distributor:'Distributor'}; return m[tipe]||'Umum/Member'; }
 
 /* =====================================================================
    PEMBAYARAN — Helper terpusat untuk pencatatan pembayaran
@@ -2116,6 +2600,7 @@ function gotoPage(id, btn){
   if(id==='arsip'){ populateCustomerSelect('arsip-customer'); renderArsip(); }
   if(id==='dashboard'){ renderDashboard(); }
   if(id==='lapshift'){ initLapShift(); }
+  if(id==='titipjual'){ renderTitipJual(); }
   if(id==='pengaturan'){ renderPengaturanForm(); if(typeof posRenderUserMgmt==='function') posRenderUserMgmt(); }
 }
 
@@ -2257,17 +2742,17 @@ function renderProdukGrid(){
   const list=DB.produk.filter(p=>
     (!cari||(p.nama.toLowerCase().includes(cari)||((p.sku||'').toLowerCase().includes(cari))))&&
     (!sup||p.supplierId===sup)&&
-    getStokTersedia(p)>0
+    getStokGudang(p)>0
   );
   const el=document.getElementById('produk-grid');
   if(list.length===0){el.innerHTML='<p style="color:#aaa;font-size:13px;grid-column:1/-1;padding:16px 0">Produk tidak ditemukan</p>';return;}
   el.innerHTML=list.map(p=>{
-    const tersedia=getStokTersedia(p);
+    const tersedia=getStokGudang(p);
     return `
     <div class="produk-card" onclick="tambahKeKeranjang('${p.id}')">
       <div class="p-sku">${p.sku||''}</div>
       <div class="nama">${p.nama}</div>
-      <div class="harga">${fmt(hargaUntukCustomer(p,cust))}</div>
+      <div class="harga">${fmt(hargaUntukCustomer(p,cust,cartGudang))}</div>
       <div class="stok">Stok: ${tersedia} ${p.satuan}</div>
     </div>`;
   }).join('');
@@ -2277,11 +2762,31 @@ function tambahKeKeranjang(pid){
   const ex=cart.find(c=>c.pid===pid);
   const p=getProduk(pid);
   if(!p)return;
-  const tersedia=getStokTersedia(p);
+  const tersedia=getStokGudang(p);
   if(ex){ if(ex.qty>=tersedia){toast('Stok tidak mencukupi!');return;} ex.qty++; }
   else{ if(tersedia<1){toast('Stok tidak mencukupi!');return;} cart.push({pid,qty:1}); }
   renderKeranjang();
 }
+
+// Satu-satunya tempat hitung total keranjang (dipakai render, kembalian, dan checkout).
+// Urutan: subtotal -> diskon produk (hanya tunai) -> diskon customer% + diskon total (% / Rp) -> + ongkir + biaya admin + biaya lain.
+function hitungRingkasan(cust){
+  const g=id=>parseFloat(document.getElementById(id)?.value)||0;
+  let subtotal=0, dItem=0;
+  cart.forEach(c=>{
+    const p=getProduk(c.pid); if(!p){c.dNominal=0;return;}
+    const sub=hargaEfektifCart(c,p,cust)*c.qty; subtotal+=sub;
+    if(cartMode==='tunai'&&c.dNilai>0){ c.dNominal=Math.min(sub,c.dTipe==='rp'?c.dNilai:sub*c.dNilai/100); dItem+=c.dNominal; }
+    else c.dNominal=0;
+  });
+  const base=subtotal-dItem;
+  const pctCust=(cartMode==='kredit'&&cust&&cust.diskon>0)?cust.diskon:0;
+  const v=g('diskon-tambahan'), t=document.getElementById('diskon-tambahan-tipe')?.value||'pct';
+  const dTot=Math.min(base, base*pctCust/100 + (t==='rp'?v:base*v/100));
+  const ongkir=g('ongkir'), admin=g('biaya-admin'), biayaLain=g('biaya-lain');
+  return {subtotal,dItem,dTot,ongkir,admin,biayaLain,diskon:dItem+dTot,total:base-dTot+ongkir+admin+biayaLain};
+}
+function setDItem(i,k,v){ if(!cart[i])return; if(k==='t') cart[i].dTipe=v; else cart[i].dNilai=Math.max(0,parseFloat(v)||0); renderKeranjang(); }
 
 function renderKeranjang(){
   const el=document.getElementById('cart-items');
@@ -2305,16 +2810,21 @@ function renderKeranjang(){
     if(isKonsinyasi){
       const diskonPct=p.harga>0?Math.round((1-hargaPakai/p.harga)*100):0;
       const diskonInfo=diskonPct!==0?`<br><span style="font-size:10px;color:${diskonPct>0?'#1D9E75':'#E24B4A'}">${diskonPct>0?'Diskon':'Markup'} ${Math.abs(diskonPct)}% dari label ${fmt(p.harga)}</span>`:`<br><span style="font-size:10px;color:#aaa">Harga label (normal ${fmt(p.harga)})</span>`;
+      const _l=hargaTerakhirToko(cid,p.id);
+      const _tgl=_l?new Date(_l.tgl).toLocaleDateString('id-ID',{day:'2-digit',month:'short',year:'numeric'}):'';
+      const lastHtml=!_l?`<br><span style="font-size:10px;color:#aaa">Belum ada pembelian sebelumnya di toko ini</span>`
+        :(_l.harga===hargaPakai?`<br><span style="font-size:10px;color:#1D9E75">✓ Sama dengan invoice terakhir (${_l.id}, ${_tgl})</span>`
+        :`<br><button type="button" class="btn sm" style="margin-top:3px;font-size:10px;padding:2px 6px" onclick="pakaiHargaTerakhir(${i},${_l.harga})">💡 Harga sebelumnya ${fmt(_l.harga)} (invoice ${_l.id}, ${_tgl}) — pakai harga ini?</button>`);
       hargaHtml=`<input type="number" class="harga-manual-input" value="${hargaPakai}" min="0"
           onfocus="this.select()"
           onchange="setHargaManual(${i}, this.value)"
           onkeydown="if(event.key==='Enter'){this.blur();}"
-          title="Masukkan harga sesuai label harga di toko konsinyasi ini">/${p.satuan}${diskonInfo}`;
+          title="Masukkan harga sesuai label harga di toko konsinyasi ini">/${p.satuan}${diskonInfo}${lastHtml}`;
     } else {
       hargaHtml=`${fmt(hargaPakai)}/${p.satuan}`;
     }
     return `<div class="cart-item">
-      <div class="nama">${p.nama}<br><span style="font-size:11px;color:#aaa">${hargaHtml}</span></div>
+      <div class="nama">${p.nama}<br><span style="font-size:11px;color:#aaa">${hargaHtml}</span>${cartMode==='tunai'?`<div style="font-size:11px;margin-top:3px;color:#1D9E75">Diskon <select onchange="setDItem(${i},'t',this.value)" style="width:48px;height:22px;font-size:11px"><option value="pct"${c.dTipe!=='rp'?' selected':''}>%</option><option value="rp"${c.dTipe==='rp'?' selected':''}>Rp</option></select> <input type="number" min="0" value="${c.dNilai||''}" placeholder="0" onfocus="this.select()" onchange="setDItem(${i},'n',this.value)" onkeydown="if(event.key==='Enter'){this.blur();}" style="width:70px;height:22px;font-size:11px;text-align:right"></div>`:''}</div>
       <div class="qty-ctrl">
         <button onclick="ubahQty(${i},-1)">−</button>
         <input type="number" class="qty-input" value="${c.qty}" min="1" inputmode="numeric"
@@ -2328,25 +2838,11 @@ function renderKeranjang(){
     </div>`;
   }).join('');
 
-  document.getElementById('cart-subtotal').textContent=fmt(subtotal);
-
-  // Diskon customer
-  let diskonPct=0;
-  if(cartMode==='kredit'&&cust&&cust.diskon>0) diskonPct=cust.diskon;
-
-  // Diskon tambahan (kredit)
-  let diskonTambahan=parseFloat(document.getElementById('diskon-tambahan')?.value)||0;
-  let totalDiskonPct=diskonPct+diskonTambahan;
-  const diskonNominal=subtotal*(totalDiskonPct/100);
-  const biayaLain=parseFloat(document.getElementById('biaya-lain')?.value)||0;
-  const total=subtotal-diskonNominal+biayaLain;
-
-  const rowDiskon=document.getElementById('row-diskon');
-  if(totalDiskonPct>0&&cartMode==='kredit'){
-    rowDiskon.style.display='flex';
-    document.getElementById('cart-diskon').textContent=`-${fmt(diskonNominal)}`;
-  } else { rowDiskon.style.display='none'; }
-
+  const R=hitungRingkasan(cust); const total=R.total;
+  const setRow=(row,val,txt)=>{ const r=document.getElementById(row); r.style.display=val>0?'flex':'none'; if(val>0) document.getElementById(txt).textContent=(txt==='cart-ongkir'||txt==='cart-admin'?'':'-')+fmt(val); };
+  document.getElementById('cart-subtotal').textContent=fmt(R.subtotal);
+  setRow('row-diskon-item',R.dItem,'cart-diskon-item'); setRow('row-diskon',R.dTot,'cart-diskon');
+  setRow('row-ongkir',R.ongkir,'cart-ongkir'); setRow('row-admin',R.admin,'cart-admin');
   document.getElementById('cart-total').textContent=fmt(total);
   if(cartMode==='tunai') hitungKembalian(total);
 }
@@ -2355,7 +2851,7 @@ function ubahQty(i,delta){
   const p=getProduk(cart[i].pid);
   const nq=cart[i].qty+delta;
   if(nq<1){hapusCart(i);return;}
-  if(nq>getStokTersedia(p)){toast('Stok tidak mencukupi!');return;}
+  if(nq>getStokGudang(p)){toast('Stok tidak mencukupi!');return;}
   cart[i].qty=nq; renderKeranjang();
 }
 // Input jumlah langsung dengan mengetik angka (lebih cepat dari klik +/- berkali-kali)
@@ -2364,7 +2860,7 @@ function setQtyLangsung(i,val){
   const p=getProduk(cart[i].pid);
   let nq=parseInt(val,10);
   if(isNaN(nq)||nq<1){ toast('Jumlah tidak valid, minimal 1.'); renderKeranjang(); return; }
-  const tersedia=getStokTersedia(p);
+  const tersedia=getStokGudang(p);
   if(nq>tersedia){
     toast(`Stok tersedia hanya ${tersedia}. Jumlah disesuaikan.`);
     nq=tersedia;
@@ -2376,6 +2872,18 @@ function setQtyLangsung(i,val){
 // Kasir menimpa harga jual per-item untuk customer tipe "Toko Konsinyasi",
 // supaya harga di invoice bisa disamakan dengan harga label di toko mereka.
 // Diskon/markup % (dibanding harga eceran normal) dihitung & ditampilkan otomatis.
+// Harga satuan pada invoice terakhir (tidak dibatalkan) untuk customer + produk ini.
+// Dipakai kasir toko konsinyasi supaya tidak perlu mencari/mengingat harga label.
+function hargaTerakhirToko(custId,pid){
+  let best=null;
+  (DB.transaksi||[]).forEach(t=>{
+    if(!custId||t.customerId!==custId||t.dibatalkan) return;
+    const it=(t.items||[]).find(x=>x.pid===pid);
+    if(it&&it.harga>0&&(!best||t.tgl>best.tgl)) best={harga:it.harga,tgl:t.tgl,id:t.id};
+  });
+  return best;
+}
+function pakaiHargaTerakhir(i,harga){ setHargaManual(i,harga); }
 function setHargaManual(i,val){
   if(!cart[i]){ renderKeranjang(); return; }
   const harga=parseFloat(val);
@@ -2390,7 +2898,7 @@ function kosongkanKeranjang(){cart=[];renderKeranjang();}
 // kalau sudah diisi kasir, kalau belum fallback ke harga otomatis per tier.
 function hargaEfektifCart(c, p, cust){
   if(isKonsinyasiToko(cust)&&c.hargaManual!=null) return c.hargaManual;
-  return hargaUntukCustomer(p,cust);
+  return hargaUntukCustomer(p,cust,cartGudang);
 }
 
 function hitungKembalian(totalOverride){
@@ -2398,7 +2906,7 @@ function hitungKembalian(totalOverride){
   if(metodeEl&&metodeEl.value!=='tunai'){ return; }
   const cid=document.getElementById('cart-customer')?.value;
   const cust=getCustomer(cid);
-  const total=totalOverride!=null?totalOverride:cart.reduce((s,c)=>{const p=getProduk(c.pid);return s+(p?hargaEfektifCart(c,p,cust)*c.qty:0);},0);
+  const total=totalOverride!=null?totalOverride:hitungRingkasan(cust).total;
   const bayar=parseFloat(document.getElementById('uang-terima').value)||0;
   const kembalian=bayar-total;
   document.getElementById('kembalian').textContent=fmt(Math.max(0,kembalian));
@@ -2418,17 +2926,15 @@ async function prosesJual(){
 
   const cid=document.getElementById('cart-customer').value;
   const cust=getCustomer(cid);
+  const _gd=cartGudang; // gudang dikunci di awal, aman walau ada await di bawah
+  if(_gd==='jakarta'){
+    const kurang=cart.find(c=>{const _p=getProduk(c.pid);return !_p||c.qty>stokSmesco(_p);});
+    if(kurang){toast('Stok Smesco tidak mencukupi untuk salah satu produk!');return;}
+  }
 
-  let subtotal=cart.reduce((s,c)=>{const p=getProduk(c.pid);return s+(p?hargaEfektifCart(c,p,cust)*c.qty:0);},0);
-
-  // Kalkulasi diskon
-  let diskonPct=0;
-  if(cartMode==='kredit'&&cust&&cust.diskon>0) diskonPct=cust.diskon;
-  let diskonTambahan=parseFloat(document.getElementById('diskon-tambahan')?.value)||0;
-  let totalDiskonPct=diskonPct+(cartMode==='kredit'?diskonTambahan:0);
-  const diskonNominal=subtotal*(totalDiskonPct/100);
-  const biayaLain=parseFloat(document.getElementById('biaya-lain')?.value)||0;
-  const total=subtotal-diskonNominal+biayaLain;
+  const R=hitungRingkasan(cust);
+  const subtotal=R.subtotal, diskonNominal=R.diskon, biayaLain=R.biayaLain, total=R.total;
+  const ongkir=R.ongkir, biayaAdmin=R.admin;
   const catatan=document.getElementById('catatan-faktur')?.value||'';
 
   // Bangun baris item transaksi. Untuk customer "Toko Konsinyasi", simpan juga
@@ -2442,6 +2948,7 @@ async function prosesJual(){
       item.hargaAsli=p.harga;
       item.diskonPersenItem=p.harga>0?Math.round((1-hargaFinal/p.harga)*100):0;
     }
+    if(c.dNominal>0){ item.diskonItemTipe=c.dTipe==='rp'?'rp':'pct'; item.diskonItemNilai=c.dNilai; item.diskonItemNominal=c.dNominal; }
     return item;
   });
 
@@ -2457,13 +2964,14 @@ async function prosesJual(){
     const noNota=await generateNomor();
     const tgl=new Date().toISOString();
     const items=buildItems();
-    items.forEach(it=>{const p=getProduk(it.pid);if(p)p.stokReserved=(p.stokReserved||0)+it.qty;});
-    const trx={id:noNota,tgl,mode:'tunai',customerId:cid||'',items,subtotal,diskon:diskonNominal,biayaLain:0,total,bayar,kembalian:metode==='tunai'?bayar-total:0,catatan,metodeBayar:metode,notesBayar:notesTunai,pengiriman};
+    if(_gd==='jakarta'){ items.forEach(it=>{const p=getProduk(it.pid);if(p)catatMutasiSmesco(p,-it.qty,'jual_online',noNota,'Penjualan Kasir Smesco');}); } if(_gd==='jakarta') buatPermintaanSmesco(noNota,cid,items);
+    else items.forEach(it=>{const p=getProduk(it.pid);if(p)p.stokReserved=(p.stokReserved||0)+it.qty;});
+    const trx={id:noNota,gudangId:_gd,tgl,mode:'tunai',customerId:cid||'',items,subtotal,diskon:diskonNominal,diskonItemTotal:R.dItem,ongkir,biayaAdmin,biayaLain:0,total,bayar,kembalian:metode==='tunai'?bayar-total:0,catatan,metodeBayar:metode,notesBayar:notesTunai,pengiriman};
     DB.transaksi.push(trx);
     if(!DB.pembayaran) DB.pembayaran=[];
     DB.pembayaran.push({id:uid(),trxId:trx.id,tanggal:tgl.split('T')[0],jumlah:total,metode,notes:notesTunai});
     saveDB();
-    if(typeof window.posSyncOutboundToWMS==='function'){ const _sess=(typeof getSession==='function')?getSession():null; window.posSyncOutboundToWMS(trx.id, items, _sess?_sess.nama:'Kasir', pengiriman.jenis, cid||null, pengiriman); }
+    if(_gd!=='jakarta' && typeof window.posSyncOutboundToWMS==='function'){ const _sess=(typeof getSession==='function')?getSession():null; window.posSyncOutboundToWMS(trx.id, items, _sess?_sess.nama:'Kasir', pengiriman.jenis, cid||null, pengiriman); }
     tampilFakturA4(trx); // Tunai kini juga berbentuk Invoice A4 (+ Surat Jalan), bukan struk
   } else {
     if(!cid){toast('Pilih customer terlebih dahulu untuk transaksi kredit!');return;}
@@ -2481,8 +2989,9 @@ async function prosesJual(){
     const noNota=await generateNomor();
     const tgl=new Date().toISOString();
     const items=buildItems();
-    items.forEach(it=>{const p=getProduk(it.pid);if(p)p.stokReserved=(p.stokReserved||0)+it.qty;});
-    const trx={id:noNota,tgl,mode:'kredit',customerId:cid,items,subtotal,diskon:diskonNominal,biayaLain,total,bayar:0,kembalian:0,catatan,jenisKredit,jatuhTempo,noPO,expiredPO,pengiriman};
+    if(_gd==='jakarta'){ items.forEach(it=>{const p=getProduk(it.pid);if(p)catatMutasiSmesco(p,-it.qty,'jual_online',noNota,'Penjualan Kasir Smesco');}); } if(_gd==='jakarta') buatPermintaanSmesco(noNota,cid,items);
+    else items.forEach(it=>{const p=getProduk(it.pid);if(p)p.stokReserved=(p.stokReserved||0)+it.qty;});
+    const trx={id:noNota,gudangId:_gd,tgl,mode:'kredit',customerId:cid,items,subtotal,diskon:diskonNominal,diskonItemTotal:R.dItem,ongkir,biayaAdmin,biayaLain,total,bayar:0,kembalian:0,catatan,jenisKredit,jatuhTempo,noPO,expiredPO,pengiriman};
     DB.transaksi.push(trx);
 
     // Catat DP jika ada
@@ -2499,13 +3008,15 @@ async function prosesJual(){
       status:'belum',tglDibuat:new Date().toISOString()});
 
     saveDB();
-    if(typeof window.posSyncOutboundToWMS==='function'){ const _sess=(typeof getSession==='function')?getSession():null; window.posSyncOutboundToWMS(trx.id, items, _sess?_sess.nama:'Kasir', pengiriman.jenis, cid||null, pengiriman); }
+    if(_gd!=='jakarta' && typeof window.posSyncOutboundToWMS==='function'){ const _sess=(typeof getSession==='function')?getSession():null; window.posSyncOutboundToWMS(trx.id, items, _sess?_sess.nama:'Kasir', pengiriman.jenis, cid||null, pengiriman); }
     tampilFakturA4(trx);
   }
 
   cart=[]; renderKeranjang(); renderProdukGrid();
   if(document.getElementById('diskon-tambahan')) document.getElementById('diskon-tambahan').value='';
   if(document.getElementById('biaya-lain')) document.getElementById('biaya-lain').value='';
+  ['ongkir','biaya-admin'].forEach(id=>{const e=document.getElementById(id); if(e) e.value='';});
+  { const e=document.getElementById('diskon-tambahan-tipe'); if(e) e.value='pct'; }
   if(document.getElementById('catatan-faktur')) document.getElementById('catatan-faktur').value='';
   if(document.getElementById('dp-jumlah')) document.getElementById('dp-jumlah').value='';
   if(document.getElementById('dp-notes')) document.getElementById('dp-notes').value='';
@@ -2561,6 +3072,8 @@ function tampilStruk58(trx, isSalinan=false){
     <hr class="sep">
     <div class="row2"><span>Subtotal</span><span>${fmt(trx.subtotal)}</span></div>
     ${trx.diskon>0?`<div class="row2" style="color:#1D9E75"><span>Diskon</span><span>-${fmt(trx.diskon)}</span></div>`:''}
+    ${trx.ongkir>0?`<div class="row2"><span>Ongkir</span><span>${fmt(trx.ongkir)}</span></div>`:''}
+    ${trx.biayaAdmin>0?`<div class="row2"><span>Biaya Administrasi dll</span><span>${fmt(trx.biayaAdmin)}</span></div>`:''}
     <div class="row2 bold"><span>TOTAL</span><span>${fmt(trx.total)}</span></div>
     <div class="row2"><span>Metode Bayar</span><span>${metodeLabel(trx.metodeBayar||'tunai')}</span></div>
     ${(trx.metodeBayar&&trx.metodeBayar!=='tunai')?`<div class="row2"><span>Bayar</span><span>${fmt(trx.bayar)}</span></div>${trx.notesBayar?`<div class="row2" style="font-size:10px;color:#888"><span>Ref/Notes</span><span>${trx.notesBayar}</span></div>`:''}`:`<div class="row2"><span>Bayar</span><span>${fmt(trx.bayar)}</span></div>
@@ -2677,6 +3190,8 @@ function tampilFakturA4(trx, fakturContainer='faktur-isi', surjalContainer='surj
           <tr><td>Subtotal</td><td style="text-align:right">${fmt(trx.subtotal)}</td></tr>
           ${trx.diskon>0?`<tr style="color:#1D9E75"><td>Diskon</td><td style="text-align:right">- ${fmt(trx.diskon)}</td></tr>`:''}
           ${trx.biayaLain>0?`<tr><td>Biaya Lainnya</td><td style="text-align:right">+ ${fmt(trx.biayaLain)}</td></tr>`:''}
+          ${trx.ongkir>0?`<tr><td>Ongkir</td><td style="text-align:right">+ ${fmt(trx.ongkir)}</td></tr>`:''}
+          ${trx.biayaAdmin>0?`<tr><td>Biaya Administrasi dll</td><td style="text-align:right">+ ${fmt(trx.biayaAdmin)}</td></tr>`:''}
           <tr class="total-final"><td><strong>Grand Total</strong></td><td style="text-align:right"><strong>${fmt(trx.total)}</strong></td></tr>
           ${isTunai?`<tr><td>Dibayar (${metodeLabel(trx.metodeBayar||'tunai')})</td><td style="text-align:right">${fmt(trx.bayar)}</td></tr>
           ${(trx.metodeBayar||'tunai')==='tunai'?`<tr><td>Kembalian</td><td style="text-align:right">${fmt(trx.kembalian||0)}</td></tr>`:''}`:''}
@@ -3017,6 +3532,9 @@ function simpanProduk(){
   const harga=parseFloat(document.getElementById('p-harga').value)||0;
   const hargaReseller=parseFloat(document.getElementById('p-harga-reseller').value)||0;
   const hargaGrosir=parseFloat(document.getElementById('p-harga-grosir').value)||0;
+  const hargaResellerPro=parseFloat(document.getElementById('p-harga-reseller-pro').value)||0;
+  const hargaDistributor=parseFloat(document.getElementById('p-harga-distributor').value)||0;
+  const _pj={}; TIPE_MATRIX.forEach(k=>{ const v=parseFloat(document.getElementById('pj-'+k.replace('_','-')).value)||0; if(v>0)_pj[k]=v; });
   const modal=parseFloat(document.getElementById('p-modal').value)||0;
   const stok=parseInt(document.getElementById('p-stok').value)||0;
   const satuan=document.getElementById('p-satuan').value.trim()||'pcs';
@@ -3038,21 +3556,23 @@ function simpanProduk(){
     // ada, stok fisik adalah milik WMS dan hanya boleh berubah lewat sinkronisasi
     // firebaseStartWMSListener (lihat initPOSWithFirebase). Mengubahnya manual di
     // POS akan menimpa data WMS dan menyebabkan stok POS ↔ WMS tidak konsisten.
-    if(p) Object.assign(p,{nama,sku,supplierId,kategori,harga,hargaReseller,hargaGrosir,modal,satuan,beratAktual,dimP,dimL,dimT,kubikasiLaut,kubikasiUdara});
+    if(p) Object.assign(p,{nama,sku,supplierId,kategori,harga,hargaReseller,hargaGrosir,hargaResellerPro,hargaDistributor,modal,satuan,beratAktual,dimP,dimL,dimT,kubikasiLaut,kubikasiUdara});
+    if(p) p.hargaMatrix=Object.assign({},p.hargaMatrix||{},{jakarta:_pj});
     editProdukId=null;
     document.getElementById('form-produk-title').textContent='Tambah Produk';
     toast('Produk berhasil diperbarui!');
   } else {
     // Produk baru belum dikenal WMS, jadi stok awal boleh diisi manual di sini.
     // Setelah tersimpan, perubahan stok selanjutnya wajib lewat WMS.
-    DB.produk.push({id:uid(),nama,sku,supplierId,kategori,harga,hargaReseller,hargaGrosir,modal,stok,stokReserved:0,satuan,beratAktual,dimP,dimL,dimT,kubikasiLaut,kubikasiUdara});
+    DB.produk.push({id:uid(),nama,sku,supplierId,kategori,harga,hargaReseller,hargaGrosir,hargaResellerPro,hargaDistributor,modal,stok,stokReserved:0,satuan,beratAktual,dimP,dimL,dimT,kubikasiLaut,kubikasiUdara,hargaMatrix:{jakarta:_pj}});
     toast('Produk berhasil ditambahkan!');
   }
   saveDB(); resetFormProduk(); renderTabelProduk();
 }
 
 function resetFormProduk(){
-  ['p-nama','p-sku','p-harga','p-harga-reseller','p-harga-grosir','p-modal','p-stok','p-berat-aktual','p-dim-p','p-dim-l','p-dim-t','p-kubikasi-laut','p-kubikasi-udara','p-kategori'].forEach(id=>document.getElementById(id).value='');
+  TIPE_MATRIX.forEach(k=>{const e=document.getElementById('pj-'+k.replace('_','-')); if(e) e.value='';});
+  ['p-nama','p-sku','p-harga','p-harga-reseller','p-harga-grosir','p-harga-reseller-pro','p-harga-distributor','p-modal','p-stok','p-berat-aktual','p-dim-p','p-dim-l','p-dim-t','p-kubikasi-laut','p-kubikasi-udara','p-kategori'].forEach(id=>document.getElementById(id).value='');
   document.getElementById('p-supplier').value='';
   document.getElementById('p-satuan').value='pcs';
   document.getElementById('p-stok').disabled=false;
@@ -3072,6 +3592,9 @@ function editProduk(id){
   document.getElementById('p-harga').value=p.harga;
   document.getElementById('p-harga-reseller').value=p.hargaReseller||'';
   document.getElementById('p-harga-grosir').value=p.hargaGrosir||'';
+  document.getElementById('p-harga-reseller-pro').value=p.hargaResellerPro||'';
+  document.getElementById('p-harga-distributor').value=p.hargaDistributor||'';
+  { const mj=(p.hargaMatrix&&p.hargaMatrix.jakarta)||{}; TIPE_MATRIX.forEach(k=>{ const e=document.getElementById('pj-'+k.replace('_','-')); if(e) e.value=mj[k]||''; }); }
   document.getElementById('p-modal').value=p.modal;
   document.getElementById('p-stok').value=p.stok;
   document.getElementById('p-stok').disabled=true;
@@ -3114,7 +3637,9 @@ function renderTabelProduk(){
     <td>
       <div style="font-size:12px">E: ${fmt(p.harga)}</div>
       <div style="font-size:11px;color:#0C447C">R: ${fmt(p.hargaReseller>0?p.hargaReseller:p.harga)}</div>
-      <div style="font-size:11px;color:#92400E">G: ${fmt(p.hargaGrosir>0?p.hargaGrosir:p.harga)}</div>
+      <div style="font-size:11px;color:#92400E">A: ${fmt(p.hargaGrosir>0?p.hargaGrosir:p.harga)}</div>
+      <div style="font-size:11px;color:#0C447C">RP: ${fmt(p.hargaResellerPro>0?p.hargaResellerPro:p.harga)}</div>
+      <div style="font-size:11px;color:#4C1D95">D: ${fmt(p.hargaDistributor>0?p.hargaDistributor:p.harga)}</div>
     </td>
     <td>${fmt(p.modal)}</td>
     <td><span class="badge ${p.stok<=5?'red':p.stok<=20?'amber':'green'}">${p.stok}</span>${p.stokReserved>0?`<div style="font-size:10px;color:#92400E;margin-top:2px">⏳ ${p.stokReserved} terjual, tunggu konfirmasi WMS${(typeof posIsSuperAdmin==='function'&&posIsSuperAdmin())?` <button class="btn sm" style="padding:1px 6px;font-size:10px;margin-top:2px" onclick="rekonsiliasiStokReserved('${p.id}')" title="Gunakan HANYA jika sudah dicek manual di WMS bahwa barang ini memang sudah dikemas & diserahkan ke kurir">✅ Konfirmasi Manual</button>`:''}</div>`:''}</td>
@@ -3204,8 +3729,8 @@ function renderTabelSupplier(){
 /* =====================================================================
    CUSTOMER
 ===================================================================== */
-function tipeLabel(t){const m={umum:'Umum',reseller:'Reseller',agen:'Agen',distributor:'Distributor',konsinyasi_toko:'Toko Konsinyasi'};return m[t]||t||'Umum';}
-function tipeBadgeClass(t){const m={umum:'badge gray',reseller:'badge blue',agen:'badge amber',distributor:'badge purple',konsinyasi_toko:'badge red'};return m[t]||'badge gray';}
+function tipeLabel(t){const m={umum:'Umum/Member',reseller:'Reseller Pemula',reseller_pro:'Reseller Pro',agen:'Agen',distributor:'Distributor',konsinyasi_toko:'Toko Konsinyasi'};return m[t]||t||'Umum';}
+function tipeBadgeClass(t){const m={umum:'badge gray',reseller:'badge blue',reseller_pro:'badge blue',agen:'badge amber',distributor:'badge purple',konsinyasi_toko:'badge red'};return m[t]||'badge gray';}
 function isKonsinyasiToko(cust){ return !!cust && cust.tipe==='konsinyasi_toko'; }
 
 function onTipeChange(){
@@ -3281,7 +3806,7 @@ function renderTabelCustomer(){
   tb.innerHTML=list.map(c=>{
     const trxCount=DB.transaksi.filter(t=>t.customerId===c.id).length;
     return `<tr>
-      <td><strong>${c.nama}</strong></td>
+      <td><strong>${c.nama}</strong> ${c.gudangSmesco?'<span class="badge" style="background:#F5F3FF;color:#7C3AED">🏢 Jakarta</span>':'<span class="badge green">📍 Jayapura</span>'}</td>
       <td>${c.toko||'-'}</td>
       <td>${c.hp||'-'}</td>
       <td><span class="${tipeBadgeClass(c.tipe)}">${tipeLabel(c.tipe)}</span></td>
@@ -3363,6 +3888,9 @@ function prosesReturCustomer(){
   const ket=document.getElementById('rc-ket').value.trim();
   if(!tanggal){toast('Isi tanggal retur!');return;}
 
+  const _jkt=returTrxSelected.gudangId==='jakarta';
+  if(_jkt && !document.getElementById('rc-kondisi-baik')?.checked){toast('Retur barang Smesco hanya diterima jika kondisi BAIK. Centang pernyataan kondisi barang dulu.',5000);return;}
+  const _jItems=[]; let _refund=0;
   let adaRetur=false;
   returTrxSelected.items.forEach((it,i)=>{
     const qtyEl=document.getElementById(`rc-qty-${i}`);
@@ -3375,9 +3903,12 @@ function prosesReturCustomer(){
     // setelah benar-benar diterima & diproses kembali oleh WMS (via
     // firebaseStartWMSListener). Di sini kita hanya mencatat riwayat retur.
     DB.retur.push({id:uid(),tipe:'customer',pid:it.pid,qty,alasan,tanggal,ket,supplierId:it.supplierId,namaProduk:it.nama,harga:it.harga,refNotaId:returTrxSelected.id});
+    if(_jkt){ const _r=DB.retur[DB.retur.length-1]; _r.kondisi='baik'; _r.refund=qty*(it.harga||0); _refund+=_r.refund; _jItems.push({sku:it.sku||'',nama:it.nama,qty}); }
+    if(returTrxSelected.gudangId==='jakarta'){ const _pj=getProduk(it.pid); if(_pj) catatMutasiSmesco(_pj,qty,'retur_customer','RC'+uid(),'Retur '+returTrxSelected.id); }
   });
 
   if(!adaRetur){toast('Masukkan jumlah retur minimal 1 item!');return;}
+  if(_jkt){ buatReturSmesco(returTrxSelected,_jItems,_refund,alasan,ket); toast('Retur dicatat. Stok kembali ke Smesco. Refund ke customer: '+fmt(_refund)+'. Dokumen pemberitahuan ke Smesco dibuat.',7000); }
   saveDB(); renderTabelRetur(); resetReturCustomer(); renderProdukGrid();
   toast('Retur dari customer berhasil dicatat! Stok fisik akan diperbarui otomatis setelah barang diproses di WMS.');
 }
@@ -3907,7 +4438,7 @@ function populateCustomerSelect(elId){
   const el=document.getElementById(elId); if(!el)return;
   const cur=el.value;
   el.innerHTML='<option value="">-- Pilih Customer --</option>'+
-    DB.customers.map(c=>`<option value="${c.id}">${c.nama}${c.toko?' ('+c.toko+')':''}</option>`).join('');
+    DB.customers.filter(c=>!(c.gudangSmesco&&elId==='cart-customer')).map(c=>`<option value="${c.id}">${c.nama}${c.toko?' ('+c.toko+')':''}</option>`).join('');
   el.value=cur;
 }
 
@@ -5003,7 +5534,7 @@ function eksekusiImportProduk(){
   window.POS_ROLES = ['SuperAdmin','Kasir'];
 
   const ALLOWED_PAGES = {
-    'SuperAdmin': ['kasir','produk','customer','po','crm','retur','laporan','arsip','dashboard','lapshift','pengaturan'],
+    'SuperAdmin': ['kasir','produk','customer','po','titipjual','crm','retur','laporan','arsip','dashboard','lapshift','pengaturan'],
     'Kasir':      ['kasir','customer','po','lapshift']
   };
 
