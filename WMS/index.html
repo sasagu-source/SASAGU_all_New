@@ -188,6 +188,9 @@
   // outbound_queue.tipePacking, lalu dipakai di sini (STEP 3 Label Resi)
   // untuk menampilkan checklist yang sesuai.
   const colPackingStandards = collection(db, 'packing_standards');
+  // Master bahan kemasan & ledger pemakaian. Stok boleh negatif selama fase uji coba.
+  const colPackagingMaterials = collection(db, 'packing_materials');
+  const colPackagingMovements = collection(db, 'packing_movements');
   const refCounterSPB  = doc(db, 'counters', 'spb');
   const refCounterOutbond = doc(db, 'counters', 'outbond');
 
@@ -286,6 +289,16 @@
     const out={}; snap.forEach(d=>{ out[d.id] = { id:d.id, ...d.data() }; }); cb(out);
   }, err=>console.error('listen packing_standards', err));
 
+  window.wmsListenPackagingMaterials = (cb) => onSnapshot(colPackagingMaterials, snap=>{
+    const out=[]; snap.forEach(d=>out.push({id:d.id, ...d.data()}));
+    out.sort((a,b)=>String(a.nama||'').localeCompare(String(b.nama||''),'id')); cb(out);
+  }, err=>console.error('listen packing_materials', err));
+  window.wmsListenPackagingMovements = (cb) => onSnapshot(
+    query(colPackagingMovements, orderBy('createdAt','desc'), limit(200)),
+    snap=>{ const out=[]; snap.forEach(d=>out.push({id:d.id, ...d.data()})); cb(out); },
+    err=>console.error('listen packing_movements', err)
+  );
+
   /* ---------- Standar Packing (Setting WMS, fitur BARU) ----------
      Sebelum fitur ini ada, checklist Standar Packing itu 1 array statis
      hardcode di kode (PACK_CHECKLIST_ITEMS_DEFAULT di script non-module).
@@ -307,6 +320,98 @@
   window.wmsSavePackingStandard = async function(tipe, nama, items, petugas){
     const ref = doc(colPackingStandards, tipe);
     await setDoc(ref, { nama, items: items||[], updatedBy: petugas||'-', updatedAt: new Date().toISOString() }, { merge:true });
+  };
+
+  // Master kemasan: simpan master + pergerakan stok awal dalam satu transaksi.
+  // Dengan begitu, kegagalan pencatatan stok awal tidak meninggalkan master
+  // yang setengah tersimpan tanpa riwayat.
+  window.wmsAddPackagingMaterial = async function(data, petugas){
+    const nama=String(data.nama||'').trim();
+    if(!nama) throw new Error('Nama bahan kemasan wajib diisi.');
+    const ref=doc(colPackagingMaterials);
+    const movRef=doc(colPackagingMovements);
+    const now=new Date().toISOString();
+    const awal=Number(data.stok)||0;
+    const payload={
+      nama, jenis:data.jenis||'dus', satuan:data.satuan||'pcs', untukPOS:data.untukPOS||'',
+      stok:awal, stokMinimum:Number(data.stokMinimum)||0,
+      panjangDalamCm:Number(data.panjangDalamCm)||0, lebarDalamCm:Number(data.lebarDalamCm)||0, tinggiDalamCm:Number(data.tinggiDalamCm)||0,
+      maxBeratGram:Number(data.maxBeratGram)||0, beratKosongGram:Number(data.beratKosongGram)||0, maxQty:Number(data.maxQty)||0,
+      lokasiPenyimpanan:data.lokasiPenyimpanan||'',autoUse:!!data.autoUse, qtyPerPackage:Number(data.qtyPerPackage)||1,
+      metodeHitung:data.metodeHitung||'per_paket', lebarRollCm:Number(data.lebarRollCm)||0,
+      lapisan:Number(data.lapisan)||1, wastePct:Number(data.wastePct)||0, aktif:true,
+      createdAt:now, updatedAt:now
+    };
+    // Jika stok awal 0, tidak ada ledger pergerakan yang perlu dibuat.
+    // Simpan master langsung (tanpa transaction yang tidak diperlukan).
+    if(awal===0){
+      await setDoc(ref,payload);
+    } else {
+      // Jika ada stok awal, master dan ledger tetap disimpan atomik.
+      await runTransaction(db, async tx=>{
+        tx.set(ref,payload);
+        tx.set(movRef,{materialId:ref.id,nama,qty:awal,type:'initial',source:'master',keterangan:'Stok awal',petugas:petugas||'-',saldoSetelah:awal,createdAt:now});
+      });
+    }
+    return ref.id;
+  };
+  window.wmsAddPackagingBundle = async function(primary, supports, petugas){
+    const now=new Date().toISOString();
+    const items=[primary].concat(supports||[]);
+    const refs=items.map(()=>doc(colPackagingMaterials));
+    const movRefs=items.map(()=>doc(colPackagingMovements));
+    await runTransaction(db, async tx=>{
+      items.forEach((item,i)=>{
+        const nama=String(item.nama||'').trim();
+        if(!nama) throw new Error('Nama setiap bahan wajib diisi.');
+        const stok=Number(item.stok)||0;
+        const payload={
+          nama,jenis:item.jenis||'dus',satuan:item.satuan||'pcs',untukPOS:item.untukPOS||'',stok,
+          stokMinimum:Number(item.stokMinimum)||0,
+          panjangDalamCm:Number(item.panjangDalamCm)||0,lebarDalamCm:Number(item.lebarDalamCm)||0,tinggiDalamCm:Number(item.tinggiDalamCm)||0,
+          maxBeratGram:Number(item.maxBeratGram)||0,beratKosongGram:Number(item.beratKosongGram)||0,maxQty:Number(item.maxQty)||0,
+          lokasiPenyimpanan:item.lokasiPenyimpanan||'',aktif:true,autoUse:false,qtyPerPackage:1,
+          lebarRollCm:Number(item.lebarRollCm)||0,
+          createdAt:now,updatedAt:now
+        };
+        if(i===0 && (supports||[]).length){
+          // Hubungkan bahan penyerta ke kemasan utama supaya otomatis terpakai saat packing.
+          payload.needsSupporting=true;
+          payload.supportingMaterials=supports.map((sp,j)=>{
+            const jn=sp.jenis||'';
+            return {materialId:refs[j+1].id,nama:String(sp.nama||'').trim(),qtyPerPackage:Number(sp.qtyPerPackage)||1,
+              satuan:sp.satuan||'pcs',metodeHitung:jn==='lakban'?'lakban':((jn==='bubble_wrap'||jn==='wrapping_box')?'bubble_wrap':'per_paket'),
+              lebarRollCm:Number(sp.lebarRollCm)||0};
+          });
+        }
+        tx.set(refs[i],payload);
+        if(stok!==0) tx.set(movRefs[i],{materialId:refs[i].id,nama,qty:stok,type:'initial',source:'master',keterangan:'Stok awal',petugas:petugas||'-',saldoSetelah:stok,createdAt:now});
+      });
+    });
+    return refs.map(r=>r.id);
+  };
+  window.wmsUpdatePackagingMaterial = async function(materialId, data){
+    // Partial update: menyimpan komposisi model tidak boleh mengosongkan dimensi/kapasitas kemasan.
+    const patch={updatedAt:new Date().toISOString()};
+    const numericFields=['maxBeratGram','beratKosongGram','maxQty','panjangDalamCm','lebarDalamCm','tinggiDalamCm',
+      'qtyPerPackage','lebarRollCm','lapisan','wastePct','stokMinimum'];
+    numericFields.forEach(k=>{if(Object.prototype.hasOwnProperty.call(data,k)) patch[k]=Number(data[k])||0;});
+    ['autoUse','needsSupporting','aktif'].forEach(k=>{if(Object.prototype.hasOwnProperty.call(data,k)) patch[k]=!!data[k];});
+    ['metodeHitung','lokasiPenyimpanan','catatanModel','untukPOS','nama','jenis','satuan'].forEach(k=>{if(Object.prototype.hasOwnProperty.call(data,k)) patch[k]=data[k]||'';});
+    if(Object.prototype.hasOwnProperty.call(data,'supportingMaterials'))
+      patch.supportingMaterials=Array.isArray(data.supportingMaterials)?data.supportingMaterials:[];
+    await updateDoc(doc(colPackagingMaterials,materialId),patch);
+  };
+  window.wmsAdjustPackagingStock = async function(materialId, delta, alasan, petugas){
+    const q=Number(delta); if(!Number.isFinite(q)||q===0) throw new Error('Masukkan perubahan jumlah selain 0.');
+    await runTransaction(db, async tx=>{
+      const ref=doc(colPackagingMaterials,materialId); const snap=await tx.get(ref);
+      if(!snap.exists()) throw new Error('Bahan kemasan tidak ditemukan.');
+      const cur=snap.data(); const next=(Number(cur.stok)||0)+q;
+      tx.update(ref,{stok:next,updatedAt:new Date().toISOString()});
+      const mov=doc(colPackagingMovements);
+      tx.set(mov,{materialId,nama:cur.nama||'-',qty:q,type:q>0?'in':'out',source:'manual',keterangan:alasan||'Penyesuaian stok',petugas:petugas||'-',saldoSetelah:next,createdAt:new Date().toISOString()});
+    });
   };
 
   /* ---------- Produk & Stok ----------
@@ -425,6 +530,51 @@
   };
 
   /* ---------- Rak ---------- */
+  /* ---------- Rencana Packing, Ganti Kemasan & Rute Picking (fitur BARU) ----------
+     - outbound_queue/{id}.packingPlan  : daftar paket hasil hitungan WMS (kemasan + isi tiap paket)
+     - outbound_queue/{id}.packagingUsage: estimasi pemakaian bahan
+     - packing_changes/{autoId}         : log setiap penggantian kemasan oleh petugas (alasan wajib,
+                                          tapi TIDAK ada persetujuan — supaya tidak jadi bottleneck)
+     - warehouse_settings/rute_picking  : { zonaOrder:[...], serpentine:bool } urutan jalan picker */
+  const colPackingChanges = collection(db, 'packing_changes');
+  const docRutePicking = doc(db, 'warehouse_settings', 'rute_picking');
+  const _bersih = (x)=>JSON.parse(JSON.stringify(x==null?null:x));
+  window.wmsListenRute = (cb) => onSnapshot(docRutePicking, snap=>{
+    cb(snap.exists()?snap.data():{});
+  }, err=>console.error('listen rute_picking', err));
+  window.wmsSaveRute = async function(zonaOrder, serpentine, petugas){
+    await setDoc(docRutePicking, {
+      zonaOrder:(Array.isArray(zonaOrder)?zonaOrder:[]).map(z=>String(z).trim()).filter(Boolean),
+      serpentine: !!serpentine, updatedBy: petugas||'-', updatedAt: new Date().toISOString()
+    }, { merge:true });
+  };
+  // Simpan rencana packing (hasil hitungan WMS) ke order supaya semua perangkat melihat rencana yang sama.
+  window.wmsSimpanRencanaPacking = async function(outboundDocId, boxes, usage){
+    const ref = doc(colOutbound, outboundDocId);
+    await runTransaction(db, async tx=>{
+      const snap = await tx.get(ref);
+      if(!snap.exists()) return;
+      if(snap.data().packagingUsageRecordedAt) return; // stok kemasan sudah tercatat, jangan diubah
+      tx.update(ref, { packingPlan:_bersih(boxes), packagingUsage:_bersih(usage||[]), packingPlanUpdatedAt:new Date().toISOString() });
+    });
+  };
+  // Ganti kemasan 1 paket. TIDAK ADA approval/blokir — hanya mencatat alasan + petugas.
+  window.wmsGantiKemasan = async function(outboundDocId, boxes, usage, log, petugas){
+    const ref = doc(colOutbound, outboundDocId);
+    await runTransaction(db, async tx=>{
+      const snap = await tx.get(ref);
+      if(!snap.exists()) throw new Error('Antrean outbound tidak ditemukan.');
+      const o = snap.data();
+      if(o.packagingUsageRecordedAt) throw new Error('Pemakaian kemasan order ini sudah tercatat (label sudah disimpan), tidak bisa diganti lagi.');
+      const now = new Date().toISOString();
+      tx.update(ref, { packingPlan:_bersih(boxes), packagingUsage:_bersih(usage||[]), packingPlanUpdatedAt:now });
+      tx.set(doc(colPackingChanges), Object.assign({}, _bersih(log), {
+        outboundId: outboundDocId, invoiceNo:o.invoiceNo||'', noOutbond:o.noOutbond||'',
+        petugas: petugas||'-', createdAt: now
+      }));
+    });
+  };
+
   window.wmsAddRack = async function(zona, nomor, level, kapasitas){
     await addDoc(colRacks, { zona, nomor, level, kapasitas: Number(kapasitas)||0, createdAt: new Date().toISOString() });
   };
@@ -727,25 +877,38 @@
      🚚 Serah Terima Kurir (lihat wmsKonfirmasiHandover). */
   window.wmsSimpanLabelResi = async function(outboundDocId, data, petugas){
     const outRef = doc(colOutbound, outboundDocId);
-    const outSnap = await getDoc(outRef);
-    if(!outSnap.exists()) throw new Error('Antrean outbound tidak ditemukan.');
-    if(outSnap.data().status !== 'packed') throw new Error('Order ini belum selesai picking, belum bisa dibuatkan label resi.');
-    // No. Resi (nomor tracking dari ekspedisi) SENGAJA opsional — beda dari
-    // No. Outbond (noOutbond) yang sudah auto-generate sistem sejak picking
-    // selesai. Kadang resi ekspedisi baru didapat staff saat kurir datang
-    // ambil paket, jadi tidak boleh menghalangi label resi/checklist disimpan.
-    await updateDoc(outRef, {
-      ekspedisi: data.ekspedisi || '',
-      noResi: data.noResi || '',
-      catatanKirim: data.catatan || '',
-      beratGram: Number(data.beratGram) || 0,
-      // Standar Packing: checklist sederhana (centang saja) yang sudah
-      // dipenuhi staff sebelum label resi disimpan — untuk audit trail.
-      // Kalau nanti checklist dikembangkan lebih detail, tinggal tambah
-      // field di sini tanpa mengubah struktur yang sudah ada.
-      packingChecklist: data.packingChecklist || [],
-      labelBy: petugas,
-      labelAt: new Date().toISOString()
+    await runTransaction(db, async tx=>{
+      const outSnap=await tx.get(outRef);
+      if(!outSnap.exists()) throw new Error('Antrean outbound tidak ditemukan.');
+      const order=outSnap.data();
+      if(order.status!=='packed') throw new Error('Order ini belum selesai picking, belum bisa dibuatkan label resi.');
+      const usage=Array.isArray(data.packagingUsage)?data.packagingUsage.filter(x=>Number(x.qty)>0):[];
+      const refs=usage.map(x=>doc(colPackagingMaterials,x.materialId));
+      const snaps=[]; for(const ref of refs) snaps.push(await tx.get(ref));
+      const now=new Date().toISOString();
+      if(!order.packagingUsageRecordedAt){
+        for(let i=0;i<usage.length;i++){
+          if(!snaps[i].exists()) throw new Error('Master bahan kemasan tidak ditemukan: '+(usage[i].nama||''));
+        }
+      }
+      // Semua pembacaan selesai sebelum penulisan transaksi.
+      if(!order.packagingUsageRecordedAt){
+        for(let i=0;i<usage.length;i++){
+          const u=usage[i], cur=snaps[i].data(), next=(Number(cur.stok)||0)-Number(u.qty);
+          tx.update(refs[i],{stok:next,updatedAt:now});
+          const mov=doc(colPackagingMovements);
+          tx.set(mov,{materialId:u.materialId,nama:cur.nama||u.nama||'-',qty:-Number(u.qty),type:'usage',source:'outbound',refId:outboundDocId,invoiceNo:order.invoiceNo||'',keterangan:'Pemakaian packing invoice '+(order.invoiceNo||'-'),petugas:petugas||'-',saldoSetelah:next,createdAt:now});
+        }
+      }
+      tx.update(outRef,{
+        ekspedisi:data.ekspedisi||'', noResi:data.noResi||'', catatanKirim:data.catatan||'',
+        beratGram:Number(data.beratGram)||0, packingChecklist:data.packingChecklist||[],
+      tipePacking:data.tipePacking||order.tipePacking||'dalam_kota',
+        packingPlan:order.packagingUsageRecordedAt?(order.packingPlan||data.packingPlan||[]):(data.packingPlan||order.packingPlan||[]),
+        packagingUsage:order.packagingUsageRecordedAt?(order.packagingUsage||[]):usage,
+        packagingUsageRecordedAt:order.packagingUsageRecordedAt||(usage.length?now:null),
+        labelBy:petugas,labelAt:now
+      });
     });
   };
 
@@ -764,6 +927,34 @@
       if(data.status !== 'packed') throw new Error('Order ini belum siap handover (status saat ini: '+data.status+').');
       if(!data.labelAt) throw new Error('Order ini belum dibuatkan label resi.');
       tx.update(outRef, { status:'done', handoverBy:petugas, tglHandover: new Date().toISOString() });
+    });
+  };
+
+  /* Scan Out PER PAKET. Tiap label paket discan sendiri; hasilnya disimpan di
+     outbound_queue/{id}.paketScan = { "1":{at,by,ekspedisi}, "2":{...} }.
+     Status baru jadi 'done' (handover selesai) setelah SEMUA paket discan,
+     sehingga posisi tiap paket dan siapa yang menyerahkannya tertelusur. */
+  window.wmsScanOutPaket = async function(outboundDocId, paketNo, petugas){
+    return await runTransaction(db, async (tx)=>{
+      const ref = doc(colOutbound, outboundDocId);
+      const snap = await tx.get(ref);
+      if(!snap.exists()) throw new Error('Antrean outbound tidak ditemukan.');
+      const d = snap.data();
+      if(d.status === 'done') throw new Error('Order ini sudah pernah di-handover sebelumnya.');
+      if(d.status !== 'packed') throw new Error('Order ini belum siap handover (status saat ini: '+d.status+').');
+      if(!d.labelAt) throw new Error('Order ini belum dibuatkan label resi.');
+      const total = Math.max(1, (Array.isArray(d.packingPlan)?d.packingPlan:[]).filter(b=>b && Array.isArray(b.items) && b.items.length>0).length);
+      const n = Number(paketNo)||1;
+      if(n<1 || n>total) throw new Error('Nomor paket '+n+' tidak valid, invoice ini hanya '+total+' paket.');
+      const scans = Object.assign({}, d.paketScan||{});
+      if(scans[n]) throw new Error('Paket '+n+' sudah pernah discan.');
+      const now = new Date().toISOString();
+      scans[n] = { at:now, by:petugas||'-', ekspedisi:d.ekspedisi||'' };
+      const jumlah = Object.keys(scans).length, lengkap = jumlah>=total;
+      const patch = { paketScan:scans };
+      if(lengkap){ patch.status='done'; patch.handoverBy=petugas; patch.tglHandover=now; }
+      tx.update(ref, patch);
+      return { no:n, total:total, jumlah:jumlah, lengkap:lengkap, scans:scans };
     });
   };
 
@@ -963,7 +1154,7 @@ tr:hover td{background:#141720}
 #user-chip button{padding:5px 11px;border-radius:8px;border:1px solid #2A2F3E;background:transparent;color:#E8E6E0;cursor:pointer;font-size:12px}
 #user-chip button:hover{background:#1E2230}
 
-/* ---------- LABEL CETAK — 1 desain standar, 1 halaman A6 ----------
+/* ---------- LABEL CETAK — 1 desain standar, 1 halaman A6 per paket ----------
    FIX (revisi diminta user): sebelumnya ada 2 dokumen cetak terpisah
    (Label Pengiriman & Resi Outbond) dengan desain beda-beda dan tidak
    dipatok ke ukuran kertas apapun. Sekarang DIGABUNG jadi SATU template
@@ -1012,12 +1203,29 @@ tr:hover td{background:#141720}
 #print-label-area .lbl-foot{font-size:8px;color:#555;text-align:center;border-top:1px dashed #000;padding-top:4px}
 @page{ size:105mm 148mm; margin:0; }
 @media print{
-  body *{ visibility:hidden !important; }
-  #print-label-area, #print-label-area *{ visibility:visible !important; }
-  #print-label-area{ display:block !important; position:absolute; left:0; top:0; width:105mm; height:148mm; padding:0; }
-  #print-label-area .lbl-a6{ width:105mm; height:148mm; min-height:0; }
+  /* FIX halaman/label kosong: dulu body disembunyikan dengan visibility:hidden,
+     padahal elemen yang hanya "tak terlihat" TETAP memakan ruang -> seluruh isi
+     aplikasi tercetak sebagai halaman kosong sebelum label. Sekarang semua
+     elemen lain di-display:none sehingga hanya label yang punya halaman. */
+  html,body{ margin:0 !important; padding:0 !important; height:auto !important; min-height:0 !important; overflow:visible !important; background:#fff !important; display:block !important; }
+  body > *:not(#print-label-area){ display:none !important; }
+  #print-label-area{ display:block !important; visibility:visible !important; position:static !important; left:auto; top:auto; width:105mm; height:auto !important; padding:0; margin:0; }
+  #print-label-area *{ visibility:visible !important; }
+  /* tinggi 147mm (bukan 148mm) memberi sisa 1mm supaya pembulatan printer tidak mendorong halaman kosong tambahan */
+  #print-label-area .lbl-a6{ width:105mm; height:147mm; min-height:0; overflow:hidden; margin:0; page-break-inside:avoid; break-inside:avoid; page-break-after:always; break-after:page; }
+  #print-label-area .lbl-a6:last-child{ page-break-after:auto; break-after:auto; }
 }
 
+@keyframes kmspin{to{transform:rotate(360deg)}}\n</style>
+<style>
+.pack-hint{margin-top:8px;padding:8px 10px;border-radius:8px;background:rgba(0,229,155,.08);border:1px solid rgba(0,229,155,.25);font-size:12px;color:#C9C7C1;line-height:1.6}
+.pack-hint.warn{background:rgba(255,181,71,.08);border-color:rgba(255,181,71,.3);color:#FFB547}
+.pack-box{margin:10px 0;padding:12px;border-radius:10px;background:#1A1F2E;border:1px solid #2A2F3E}
+.pack-box h3{font-size:13px;margin:0 0 6px}
+.mini{font-size:11px;color:#9CA3AF;margin-top:2px}
+.pick-paket{font-size:11px;color:#00E59B;margin-top:3px}
+.rute-chip{display:inline-block;padding:2px 8px;margin:2px;border-radius:999px;background:#1A1F2E;border:1px solid #2A2F3E;font-size:11px;font-family:monospace}
+#print-label-area .lbl-paket{margin-top:3px;display:inline-block;padding:2px 8px;border:2px solid #000;border-radius:4px;font-size:15px;font-weight:900;letter-spacing:.04em}
 </style>
 </head>
 <body>
@@ -1048,6 +1256,7 @@ tr:hover td{background:#141720}
   <button onclick="gotoPage('rak',this)">🗄️ Peta Rak</button>
   <button onclick="gotoPage('stok',this)">📋 Produk &amp; Stok</button>
   <button onclick="gotoPage('riwayat',this)">🔍 Riwayat</button>
+  <button onclick="gotoPage('kemasan',this)">📦 Kemasan</button>
   <button id="nav-user" onclick="gotoPage('user',this)" style="display:none">👤 User</button>
   <button id="nav-setting" onclick="gotoPage('setting',this)" style="display:none">⚙️ Setting</button>
   <span class="sync-badge"><span class="sync-dot"></span><span id="sync-status">Sync...</span></span>
@@ -1097,7 +1306,7 @@ tr:hover td{background:#141720}
       <div class="card-title-row">
         <h2>📦 Antrean Outbound (dari POS)</h2>
       </div>
-      <div class="hint-txt">Barang di sini sudah <b>ter-reservasi</b> (stok tersedia sudah dikurangi otomatis untuk mencegah oversell). Klik "Mulai Picking" untuk mengambil barang sesuai urutan <b>FIFO — expired paling awal duluan</b>.</div>
+      <div class="hint-txt">Barang di sini sudah <b>ter-reservasi</b> (stok tersedia sudah dikurangi otomatis untuk mencegah oversell). Klik "Mulai Picking" untuk mengikuti urutan kerja otomatis: <b>rak → nama produk → expired terdekat</b>.</div>
       <div id="list-outbound"></div>
     </div>
     <div class="card" id="card-packed-outbound" style="display:none">
@@ -1122,8 +1331,9 @@ tr:hover td{background:#141720}
 
       <div class="fifo-box">
         <div class="fifo-title">⚠️ Perhatian FIFO — Ambil Sesuai Urutan Expired</div>
-        <div style="font-size:12px;color:#9CA3AF">Daftar di bawah sudah diurutkan otomatis: rak dengan tanggal expired <b style="color:#FFB547">paling awal</b> muncul lebih dulu. Ambil barang sesuai urutan, lalu centang.</div>
+        <div style="font-size:12px;color:#9CA3AF">Batch yang diambil selalu <b>expired terdekat</b> lebih dulu (FIFO). Daftar lalu diurutkan mengikuti <b>rute jalan gudang</b> (zona → nomor rak → level) supaya tidak bolak-balik. Ikuti daftar dari atas ke bawah, lalu centang setelah barang diambil dan dimasukkan ke paket yang ditunjuk.</div>
       </div>
+      <div id="pick-packing-summary"></div>
 
       <div class="progress-bar-wrap"><div class="progress-bar" id="picking-progress-bar" style="width:0%"></div></div>
       <div style="font-size:11px;color:#6B7280;text-align:right;margin-top:4px;margin-bottom:14px" id="picking-progress-text">0 dari 0 baris</div>
@@ -1185,7 +1395,10 @@ tr:hover td{background:#141720}
         </div>
       </div>
 
-      <div class="section-title">Isi Paket</div>
+      <div class="section-title">Rencana Pembagian Paket Otomatis</div>
+      <div class="hint-txt">Sistem mengestimasi jumlah paket dari berat dan dimensi produk dibandingkan kapasitas kemasan yang didaftarkan. Periksa hasilnya sebelum menyimpan. Estimasi volume tidak menggantikan pemeriksaan fisik susunan barang.</div>
+      <div id="packing-plan-preview" style="margin-bottom:14px"></div>
+      <div class="section-title">Isi Pesanan</div>
       <div id="label-items-preview" class="qi-items" style="margin-bottom:14px"></div>
 
       <div class="section-title" id="pack-checklist-title">✅ Standar Packing</div>
@@ -1216,7 +1429,7 @@ tr:hover td{background:#141720}
 <div id="page-kurir" class="page">
   <div class="card">
     <h2>🚚 Scan Out (Serah Terima Kurir)</h2>
-    <div class="hint-txt">Scan barcode di Label Pengiriman (atau ketik No. Resi/Invoice) setiap paket yang benar-benar diserahkan ke kurir ekspedisi. Sistem otomatis <b>menyebutkan nama ekspedisi lewat suara</b> kalau paket valid &amp; baru pertama kali discan, atau bilang <b>"Double"</b> kalau paket ini sudah pernah diserahkan/discan sebelumnya. Pastikan volume/suara perangkat menyala.</div>
+    <div class="hint-txt">Scan <b>setiap label paket</b>. Jika satu invoice punya 4 paket (label &quot;PAKET 1/4&quot; sampai &quot;4/4&quot;), keempat label itu harus discan satu per satu. Sistem mencatat paket ke berapa, kapan, dan oleh siapa, lalu menandai invoice <b>selesai hanya setelah semua paket discan</b>. Suara menyebutkan nama ekspedisi dan paket ke berapa, atau <b>&quot;Double&quot;</b> jika label itu sudah pernah discan. Pastikan volume/suara perangkat menyala.</div>
 
     <div class="scan-box" style="margin:14px 0">
       <span class="scan-icon">📱</span>
@@ -1224,6 +1437,7 @@ tr:hover td{background:#141720}
     </div>
 
     <div id="scan-kurir-result"></div>
+    <div id="scan-partial"></div>
   </div>
 
   <!-- Riwayat Handover — pindah dari halaman Ambil & Kemas ke sini karena
@@ -1363,6 +1577,73 @@ tr:hover td{background:#141720}
   </div>
 </div>
 
+<!-- ============ KEMASAN & PENDUKUNG ============ -->
+<div id="page-kemasan" class="page">
+  <div class="card">
+    <h2>🔗 Pasangan Pilihan POS ↔ Kemasan</h2>
+    <div class="hint-txt">Saat order masuk dari POS, WMS membaca kemasan yang dipilih kasir lalu memerintahkan petugas mengambil kemasan di bawah ini. Isi dimensi dalam, berat maksimal, dan qty maksimal tiap kemasan supaya WMS bisa menghitung jumlah paket. Jika data belum lengkap, order tetap muncul dan petugas memilih kemasan manual.</div>
+    <div id="km-coverage"></div>
+  </div>
+  <div class="card" id="km-bundle-form">
+    <h2>📦 Form Pendaftaran Kemasan & Bahan Pendukung</h2>
+    <div class="hint-txt">Isi kemasan utama terlebih dahulu. Jika membutuhkan bahan pendukung, aktifkan pilihan di bawah. Form bahan pendukung akan muncul di sini. Seluruh data disimpan bersama melalui satu tombol.</div>
+    <h3 style="margin:14px 0 8px">Form 1 — Kemasan Utama</h3>
+    <div class="form-row three">
+      <div class="fld"><label>Nama kemasan utama</label><input id="km-nama" placeholder="Contoh: Dus XL"></div>
+      <div class="fld"><label>Jenis</label><select id="km-jenis"><option value="dus">Dus</option><option value="paperbag">Paperbag</option><option value="kantong_pe">Kantong PE / kresek</option></select></div>
+      <div class="fld"><label>Satuan stok</label><select id="km-satuan"><option value="pcs">pcs</option><option value="lembar">lembar</option><option value="pak">pak</option></select></div>
+    </div>
+    <div class="form-row">
+      <div class="fld"><label>Dipakai untuk pilihan POS</label>
+        <select id="km-untukpos">
+          <option value="">Otomatis menurut jenis (Paperbag → Paper Bag, Kantong PE → Plastik PEX, Dus → Dus tanpa Wrapping)</option>
+          <option value="paper_bag">Paper Bag (pilihan kasir Dalam Kota)</option>
+          <option value="plastik_pex">Kantong Plastik PEX (pilihan kasir Dalam Kota)</option>
+          <option value="dus_polos">Dus tanpa Wrapping (pilihan kasir Dalam Kota)</option>
+          <option value="baku">Template Baku Luar Kota &amp; Export</option>
+        </select>
+        <div class="hint-txt" style="margin-top:4px">Satu pilihan POS boleh punya beberapa ukuran (misal Paper Bag S, M, L). WMS akan memilih ukuran yang paling pas dari yang terdaftar di sini.</div>
+      </div>
+    </div>
+    <div class="form-row three">
+      <div class="fld"><label>Stok awal</label><input id="km-stok" type="number" min="0" step="0.01" value="0"></div>
+      <div class="fld"><label>Stok minimum</label><input id="km-min" type="number" min="0" step="0.01" value="0"></div>
+      <div class="fld"><label>Lokasi penyimpanan</label><input id="km-lokasi" placeholder="Contoh: Gudang kemasan / Rak K-01"></div>
+    </div>
+    <div class="form-row three">
+      <div class="fld"><label>Panjang dalam (cm)</label><input id="km-p" type="number" min="0" step="0.1"></div>
+      <div class="fld"><label>Lebar dalam (cm)</label><input id="km-l" type="number" min="0" step="0.1"></div>
+      <div class="fld"><label>Tinggi dalam (cm)</label><input id="km-t" type="number" min="0" step="0.1"></div>
+    </div>
+    <div class="form-row three">
+      <div class="fld"><label>Berat kosong (gram)</label><input id="km-beratkosong" type="number" min="0" step="1" value="0"></div>
+      <div class="fld"><label>Berat maksimal (gram)</label><input id="km-maxberat" type="number" min="0" step="1"></div>
+      <div class="fld"><label>Kapasitas maksimal (qty)</label><input id="km-maxqty" type="number" min="0" step="1"></div>
+    </div>
+    <div class="fld" style="margin-top:10px">
+      <label style="display:flex;align-items:center;gap:9px"><input id="km-has-support" type="checkbox" style="width:auto" onchange="toggleBundleSupportForm()"> Apakah kemasan utama ini membutuhkan bahan pendukung?</label>
+    </div>
+    <div id="km-bundle-support" style="display:none;margin-top:14px;padding:14px;border:1px solid var(--border,#ddd);border-radius:10px">
+      <h3>Form 2 — Daftar Bahan Pendukung</h3>
+      <div class="hint-txt">Tambahkan seluruh bahan yang digunakan bersama kemasan utama ini. Contoh: wrapping/bubble wrap, lakban, plastik pelindung luar, silica gel, dan stiker fragile. Setiap baris akan menjadi item stok tersendiri.</div>
+      <div id="km-bundle-support-rows"></div>
+      <button class="btn sm" type="button" onclick="tambahBarisStokPendukung()">＋ Tambah bahan pendukung</button>
+    </div>
+    <div style="margin-top:16px;display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+      <button class="btn primary" id="km-save-bundle-btn" type="button" onclick="simpanBundleKemasan()">💾 Simpan Semua</button>
+      <span id="km-save-status" role="status" aria-live="polite" style="font-size:13px"></span>
+    </div>
+  </div>
+  <div class="card">
+    <h2>📊 Stok Bahan Kemasan</h2>
+    <div id="kemasan-stock-table"></div>
+  </div>
+  <div class="card">
+    <h2>🧾 Riwayat Perubahan & Pemakaian</h2>
+    <div id="kemasan-history-table"></div>
+  </div>
+</div>
+
 <!-- ============ SETTING (fitur BARU: Standar Packing per Jenis Pengiriman) ============ -->
 <div id="page-setting" class="page">
   <div class="card">
@@ -1370,9 +1651,67 @@ tr:hover td{background:#141720}
     <div class="hint-txt">Atur daftar checklist Standar Packing untuk tiap Jenis Pengiriman yang dipilih kasir di POS. Saat staff gudang membuat Label Resi (Outbound STEP 3), checklist yang muncul otomatis mengikuti Jenis Pengiriman order tersebut.</div>
     <div id="packing-standard-editor"></div>
   </div>
+  <div class="card">
+    <h2>🧭 Rute Picking Gudang</h2>
+    <div class="hint-txt">Atur urutan jalan petugas picking. Anggap <b>zona = lorong</b>. Tulis urutan zona sesuai arah jalan dari pintu masuk (satu zona per baris). Dengan mode zig-zag, lorong ganjil ditelusuri dari belakang ke depan sehingga petugas tidak berjalan kembali ke ujung yang sama. Di dalam satu rak, level paling bawah diambil lebih dulu.</div>
+    <div id="rute-setting-editor"></div>
+  </div>
 </div>
 
 <div id="toast"></div>
+
+<!-- ===== MODAL: Tambah / Edit Kemasan + Bahan Penyerta ===== -->
+<div class="modal-bg" id="modal-kemasan-edit" style="display:none">
+  <div class="modal" style="max-width:760px">
+    <h3 id="kx-judul">📦 Kemasan</h3>
+    <input type="hidden" id="kx-id">
+    <div class="form-row three">
+      <div class="fld"><label>Nama kemasan *</label><input id="kx-nama" placeholder="Contoh: Paper Bag M"></div>
+      <div class="fld"><label>Jenis</label><select id="kx-jenis"><option value="dus">Dus</option><option value="paperbag">Paperbag</option><option value="kantong_pe">Kantong PE / kresek</option></select></div>
+      <div class="fld"><label>Satuan stok</label><select id="kx-satuan"><option value="pcs">pcs</option><option value="lembar">lembar</option><option value="pak">pak</option></select></div>
+    </div>
+    <div class="fld"><label>Dipakai untuk pilihan POS</label>
+      <select id="kx-pos">
+        <option value="">Otomatis menurut jenis</option>
+        <option value="paper_bag">Paper Bag (Dalam Kota)</option>
+        <option value="plastik_pex">Kantong Plastik PEX (Dalam Kota)</option>
+        <option value="dus_polos">Dus tanpa Wrapping (Dalam Kota)</option>
+        <option value="baku">Template Baku Luar Kota &amp; Export</option>
+      </select>
+    </div>
+    <div class="form-row three">
+      <div class="fld"><label>Panjang dalam (cm)</label><input id="kx-p" type="number" min="0" step="0.1"></div>
+      <div class="fld"><label>Lebar dalam (cm)</label><input id="kx-l" type="number" min="0" step="0.1"></div>
+      <div class="fld"><label>Tinggi dalam (cm)</label><input id="kx-t" type="number" min="0" step="0.1"></div>
+    </div>
+    <div class="form-row three">
+      <div class="fld"><label>Berat kosong (gram)</label><input id="kx-tare" type="number" min="0" step="1" value="0"></div>
+      <div class="fld"><label>Berat maksimal (gram)</label><input id="kx-maxberat" type="number" min="0" step="1"></div>
+      <div class="fld"><label>Kapasitas maksimal (qty)</label><input id="kx-maxqty" type="number" min="0" step="1"></div>
+    </div>
+    <div class="form-row three">
+      <div class="fld" id="kx-stok-wrap"><label>Stok awal</label><input id="kx-stok" type="number" min="0" step="0.01" value="0"></div>
+      <div class="fld"><label>Stok minimum</label><input id="kx-min" type="number" min="0" step="0.01" value="0"></div>
+      <div class="fld"><label>Lokasi penyimpanan</label><input id="kx-lokasi" placeholder="Contoh: Rak K-01"></div>
+    </div>
+    <div style="margin-top:16px;padding:14px;border:1px solid #394150;border-radius:10px">
+      <h3 style="font-size:14px;margin-bottom:6px">🧰 Bahan Penyerta (ikut terpakai tiap paket)</h3>
+      <div class="hint-txt" style="margin-top:0">Pilih bahan yang sudah ada di stok, atau buat baru langsung dari sini. Pemakaian dihitung otomatis saat packing: <b>luas permukaan</b> untuk bubble wrap / wrapping box (butuh lebar roll), <b>keliling</b> untuk lakban, atau <b>tetap per paket</b>.</div>
+      <div class="btn-row" style="margin-top:8px">
+        <button class="btn sm" type="button" onclick="kxTambahPenyerta('bubble_wrap')">🫧 + Bubble wrap</button>
+        <button class="btn sm" type="button" onclick="kxTambahPenyerta('wrapping_box')">🎁 + Wrapping box</button>
+        <button class="btn sm" type="button" onclick="kxTambahPenyerta('lakban')">📏 + Lakban</button>
+        <button class="btn sm" type="button" onclick="kxTambahPenyerta('')">＋ Bahan lain</button>
+      </div>
+      <div id="kx-rows"></div>
+    </div>
+    <div class="modal-footer" style="margin-top:18px">
+      <button class="btn danger" id="kx-nonaktif" type="button" style="margin-right:auto;display:none" onclick="kxNonaktifkan()">Nonaktifkan</button>
+      <button class="btn" type="button" onclick="closeModal('modal-kemasan-edit')">Batal</button>
+      <button class="btn primary" id="kx-simpan" type="button" onclick="kxSimpan()">💾 Simpan</button>
+    </div>
+  </div>
+</div>
 
 <!-- ===== MODAL: Stock Opname ===== -->
 <div class="modal-bg" id="modal-opname" style="display:none">
@@ -1452,8 +1791,8 @@ var WMS_ACCOUNTS = [
 ];
 var WMS_ROLES = ['Kepala Gudang','Staff Gudang'];
 var ALLOWED_PAGES = {
-  'Kepala Gudang': ['dashboard','outbound','kurir','inbound','rak','stok','riwayat','user','setting'],
-  'Staff Gudang':  ['dashboard','outbound','kurir','inbound','rak','stok','riwayat']
+  'Kepala Gudang': ['dashboard','outbound','kurir','inbound','rak','stok','riwayat','kemasan','user','setting'],
+  'Staff Gudang':  ['dashboard','outbound','kurir','inbound','rak','stok','riwayat','kemasan']
 };
 var currentSession = null;
 
@@ -1558,13 +1897,13 @@ var SASAGU_PENGIRIM = {
 /* =========================================================================
    STATE LOKAL (di-refresh terus dari listener realtime Firestore)
 ========================================================================= */
-var STATE = { products:[], stock:[], racks:[], rackStock:[], inbound:[], outbound:[], movements:[], handoverHistory:[], packingStandards:{}, customers:[] };
+var STATE = { products:[], stock:[], racks:[], rackStock:[], inbound:[], outbound:[], movements:[], handoverHistory:[], packingStandards:{}, packagingMaterials:[], packagingMovements:[], customers:[], rute:{} };
 
 function initApp(){
   document.getElementById('sync-status').textContent = 'Tersambung';
 
-  window.wmsListenProducts(function(list){ STATE.products = list; renderStokTable(); fillSupplierDatalist(); });
-  window.wmsListenCustomers(function(list){ STATE.customers = list; renderOutboundList(); if(_labelOrder) renderPenerimaPreview(_labelOrder); });
+  window.wmsListenProducts(function(list){ STATE.products = list; renderStokTable(); fillSupplierDatalist(); renderOutboundList(); });
+  window.wmsListenCustomers(function(list){ STATE.customers = list; renderOutboundList(); if(_labelOrder){ renderPenerimaPreview(_labelOrder); if(!_labelOrder.packingPlan) renderPackingPlan(_labelOrder); } });
   window.wmsListenStock(function(list){ STATE.stock = list; renderStokTable(); renderDashboard(); });
   window.wmsListenRacks(function(list){ STATE.racks = list; renderRakGrid(); fillRakSelect(); });
   window.wmsListenRackStock(function(list){
@@ -1577,10 +1916,13 @@ function initApp(){
     renderStokTable(); // sinkronkan ulang status lokasi setiap ada perubahan Firestore
   });
   window.wmsListenInbound(function(list){ STATE.inbound = list; renderInboundList(); renderDashboard(); });
-  window.wmsListenOutbound(function(list){ STATE.outbound = list; renderOutboundList(); renderDashboard(); });
+  window.wmsListenOutbound(function(list){ STATE.outbound = list; renderOutboundList(); renderDashboard(); if(typeof renderScanPartial==='function') renderScanPartial(); });
   window.wmsListenMovements(function(list){ STATE.movements = list; renderRiwayat(); renderDashboard(); });
   window.wmsListenHandoverHistory(function(list){ STATE.handoverHistory = list; renderHandoverHistory(); });
   window.wmsListenPackingStandards(function(map){ STATE.packingStandards = map; renderPackingStandardSetting(); });
+  window.wmsListenPackagingMaterials(function(list){ STATE.packagingMaterials=list; renderKemasan(); renderOutboundList(); if(_labelOrder) renderPackingPlan(_labelOrder); if(_pickingOrder) renderPickingPackingSummary(); });
+  window.wmsListenRute(function(d){ STATE.rute = d||{}; renderRuteSetting(); });
+  window.wmsListenPackagingMovements(function(list){ STATE.packagingMovements=list; renderKemasanHistory(); });
   window.wmsEnsurePackingStandardsDefault(PACK_CHECKLIST_ITEMS_DEFAULT, PACKING_TIPE_LABEL).catch(function(e){ console.error('gagal seed packing_standards', e); });
 
   renderUserTable();
@@ -2017,8 +2359,27 @@ document.addEventListener('click', function(e){
 // Badge kecil "Jenis Pengiriman" (tipePacking) buat ditempel di daftar
 // antrean Outbound, supaya staff gudang tahu order ini nanti pakai
 // checklist Standar Packing yang mana sebelum mulai picking.
+function tipePackingDariAlamat(order){
+  // Instruksi dari POS (pilihan kasir) DIDAHULUKAN. Tebakan dari alamat hanya
+  // dipakai untuk order lama yang belum membawa field pengiriman dari POS.
+  var pj = order && order.pengiriman && order.pengiriman.jenis;
+  if(pj==='dalam_kota' || pj==='luar_kota' || pj==='export') return pj;
+  var c=resolveCustomer(order)||{};
+  var alamat=String(c.alamat||c.address||'').toLowerCase();
+  var negara=String(c.negara||c.country||'').toLowerCase();
+  var foreign=['papua new guinea','png','australia','singapore','singapura','malaysia','brunei','philippines','filipina','thailand','japan','jepang','united states','usa','united kingdom','new zealand','timor leste'];
+  if(negara && ['indonesia','id','idn','republik indonesia'].indexOf(negara)<0) return 'export';
+  if(foreign.some(function(x){return alamat.indexOf(x)>=0||negara.indexOf(x)>=0;})) return 'export';
+  if(alamat.indexOf('kabupaten jayapura')>=0 || alamat.indexOf('sentani')>=0) return 'luar_kota';
+  if(alamat && ['kota jayapura','jayapura utara','jayapura selatan','jayapura timur','jayapura barat','abepura','heram','waena','entrop'].some(function(x){return alamat.indexOf(x)>=0;})) return 'dalam_kota';
+  if(alamat.indexOf('jayapura')>=0) return 'dalam_kota';
+  if(alamat.indexOf('indonesia')>=0) return 'luar_kota';
+  if(order.tipePacking==='export') return 'export';
+  if(alamat) return 'luar_kota';
+  return order.tipePacking || 'dalam_kota';
+}
 function packingBadge(o){
-  var tipe = o.tipePacking || 'dalam_kota';
+  var tipe = tipePackingDariAlamat(o);
   var label = PACKING_TIPE_LABEL[tipe] || tipe;
   var cls = tipe==='export' ? 'amber' : (tipe==='luar_kota' ? 'blue' : 'gray');
   return '<span class="badge '+cls+'">'+label+'</span>';
@@ -2035,7 +2396,7 @@ function renderOutboundList(){
       '<div style="display:flex;gap:6px;flex-wrap:wrap">'+
       '<button class="btn danger sm" onclick=\'prosesBatalOutbound('+esc(o.id)+')\'>Batal</button>'+
       '<button class="btn primary sm" onclick=\'mulaiPicking('+esc(o.id)+')\'>🧺 Mulai Picking</button></div></div>'+
-      '<div class="qi-items">'+itemsHtml+'</div></div>';
+      '<div class="qi-items">'+itemsHtml+'</div>'+ringkasanKemasanOrderHtml(o)+'</div>';
   }).join('') || '<div style="color:#6B7280;font-size:12px">Tidak ada antrean outbound.</div>';
 
   // FIX: order yang sudah selesai picking ('packed') dulu hilang begitu saja
@@ -2097,8 +2458,12 @@ var _pickingChecked = {};   // {index: true}
 function rencanaPickingFIFO(sku, qtyDibutuhkan){
   var entries = STATE.rackStock.filter(function(rs){ return wmsSkuKey(rs.sku)===wmsSkuKey(sku) && (Number(rs.qty)||0)>0; });
   entries.sort(function(a,b){
+    // FIFO dulu: expired paling dekat diambil lebih dulu. Rute rak hanya jadi
+    // pemutus kalau expired sama / tanpa expired (urutan jalan diatur setelah alokasi).
     var ea = a.tglExpired || '9999-12-31', eb = b.tglExpired || '9999-12-31';
-    return ea.localeCompare(eb);
+    var c = ea.localeCompare(eb);
+    if(c!==0) return c;
+    return urutanRak(a.rakCode) - urutanRak(b.rakCode);
   });
   var sisa = qtyDibutuhkan, alokasi = [];
   for(var i=0;i<entries.length && sisa>0;i++){
@@ -2127,6 +2492,47 @@ function setObStep(n){
   }
 }
 
+/* Posisi rak pada RUTE JALAN picker (diatur di ⚙️ Setting → Rute Picking Gudang).
+   zona = lorong. Urutan zona mengikuti setting; mode zig-zag membalik arah nomor rak
+   di lorong berurutan ganjil; level rendah diambil lebih dulu. */
+function zonaUrutanRute(){
+  var daftar=((STATE.rute&&STATE.rute.zonaOrder)||[]).map(String);
+  var semua=[]; STATE.racks.forEach(function(r){ var z=String(r.zona); if(semua.indexOf(z)<0) semua.push(z); });
+  semua.sort(function(a,b){return a.localeCompare(b,undefined,{numeric:true});});
+  var hasil=daftar.slice();
+  semua.forEach(function(z){ if(hasil.indexOf(z)<0) hasil.push(z); });
+  return hasil;
+}
+function urutanRak(rakCode){
+  var r=STATE.racks.find(function(x){return rakCodeOf(x)===rakCode;});
+  if(!r) return 999999999999;
+  var zi=zonaUrutanRute().indexOf(String(r.zona)); if(zi<0) zi=999;
+  var nomor=parseInt(String(r.nomor).replace(/\D/g,''),10)||0;
+  var lvl=parseInt(String(r.level).replace(/\D/g,''),10);
+  if(isNaN(lvl)) lvl=(String(r.level).toUpperCase().charCodeAt(0)||0)-64;
+  var serp=!(STATE.rute&&STATE.rute.serpentine===false);
+  var nm=(serp && zi%2===1) ? (99999-nomor) : nomor;
+  return zi*1e9 + nm*100 + Math.max(0,Math.min(lvl,99));
+}
+function renderRuteSetting(){
+  var el=document.getElementById('rute-setting-editor'); if(!el) return;
+  if(document.activeElement && document.activeElement.id==='rute-zona') return;
+  var zonas=zonaUrutanRute();
+  var serp=!(STATE.rute&&STATE.rute.serpentine===false);
+  var urut=STATE.racks.map(function(r){return rakCodeOf(r);}).sort(function(a,b){return urutanRak(a)-urutanRak(b);});
+  el.innerHTML='<div class="fld"><label>Urutan zona / lorong (satu per baris, dari pintu masuk)</label>'+
+    '<textarea id="rute-zona" rows="6" style="width:100%;font-family:inherit;font-size:13px;padding:10px;border-radius:8px">'+zonas.join('\n')+'</textarea></div>'+
+    '<label style="display:flex;align-items:center;gap:9px;margin-top:10px"><input id="rute-serp" type="checkbox" style="width:auto" '+(serp?'checked':'')+'> Mode zig-zag (lorong berikutnya ditelusuri arah sebaliknya)</label>'+
+    '<div class="section-title" style="margin-top:14px">Pratinjau urutan jalan picker</div>'+
+    '<div>'+(urut.map(function(c,i){return '<span class="rute-chip">'+(i+1)+'. '+c+'</span>';}).join('')||'<span class="mini">Belum ada rak.</span>')+'</div>'+
+    '<div class="btn-row" style="margin-top:12px"><button class="btn primary" onclick="simpanRuteSetting()">💾 Simpan Rute</button></div>';
+}
+function simpanRuteSetting(){
+  var zonas=document.getElementById('rute-zona').value.split(/[\n,]+/).map(function(x){return x.trim();}).filter(Boolean);
+  var serp=document.getElementById('rute-serp').checked;
+  window.wmsSaveRute(zonas,serp,currentSession?currentSession.nama:'-').then(function(){ toast('✅ Rute picking tersimpan'); }).catch(function(e){ toast('Gagal: '+e.message,'err'); });
+}
+
 function mulaiPicking(outboundId){
   var order = STATE.outbound.find(function(o){ return o.id===outboundId; });
   if(!order){ toast('Order tidak ditemukan (mungkin sudah diproses)','err'); return; }
@@ -2141,6 +2547,22 @@ function mulaiPicking(outboundId){
     });
     totalKurang += rencana.kurang;
   });
+  // Jalur kerja picker: rak lebih dulu, lalu nama produk, lalu expired terdekat.
+  _pickingAlokasi.sort(function(a,b){
+    var ra=urutanRak(a.rakCode), rb=urutanRak(b.rakCode);
+    if(ra!==rb) return ra-rb;
+    var n=String(a.nama||'').localeCompare(String(b.nama||''),'id'); if(n) return n;
+    return String(a.tglExpired||'9999-12-31').localeCompare(String(b.tglExpired||'9999-12-31'));
+  });
+
+  // Rencana packing: kemasan yang harus diambil + isi tiap paket (dari instruksi POS).
+  _packingPlanAktif = planUntukOrder(order);
+  tugaskanPickKePaket(_pickingAlokasi, _packingPlanAktif.boxes);
+  if(!(order.packingPlan&&order.packingPlan.length) && !_packingPlanAktif.warning && typeof window.wmsSimpanRencanaPacking==='function'){
+    order.packingPlan=_packingPlanAktif.boxes; order.packagingUsage=_packingPlanAktif.usage;
+    window.wmsSimpanRencanaPacking(order.id,_packingPlanAktif.boxes,_packingPlanAktif.usage).catch(function(e){ console.warn('gagal simpan rencana packing',e); });
+  }
+  renderPickingPackingSummary();
 
   setObStep(2);
   document.getElementById('picking-order-label').textContent = 'Invoice '+(order.invoiceNo||'-')+' • Kasir: '+(order.kasir||'-');
@@ -2159,7 +2581,8 @@ function renderPickList(){
     return '<div class="pick-row'+(checked?' checked':'')+'">'+
       '<input type="checkbox" class="pr-check" '+(checked?'checked':'')+' onchange="togglePickRow('+idx+')">'+
       '<div class="pr-info"><div class="pr-title">'+a.nama+' <span class="badge gray">'+a.sku+'</span></div>'+
-      '<div class="pr-meta">📍 Rak '+a.rakCode+' • Batch '+a.batchCode+' • Exp '+(a.tglExpired||'-')+'</div></div>'+
+      '<div class="pr-meta">📍 Rak '+a.rakCode+' • Batch '+a.batchCode+' • Exp '+(a.tglExpired||'-')+'</div>'+
+      ((a.paket&&a.paket.length)?'<div class="pick-paket">🧳 Masukkan ke: '+a.paket.map(function(p){return 'Paket '+p.no+' (×'+p.qty+')';}).join(', ')+'</div>':'')+'</div>'+
       '<div class="pr-qty">x'+a.qty+'</div>'+
     '</div>';
   }).join('') || '<div style="color:#6B7280;font-size:12px">Tidak ada alokasi rak untuk order ini.</div>';
@@ -2194,7 +2617,11 @@ function selesaiPicking(){
     // FIX: dulu berhenti di sini (balik ke step 1, order langsung 'done').
     // Sekarang lanjut otomatis ke step 3 (Label Resi) supaya outbound
     // benar-benar berjalan sampai ke pengiriman/kurir.
-    mulaiLabelResi({ id: orderSnapshot.id, invoiceNo: orderSnapshot.invoiceNo, kasir: orderSnapshot.kasir, items: orderSnapshot.items, customerId: orderSnapshot.customerId, customer: orderSnapshot.customer, noOutbond: orderSnapshot.noOutbond });
+    // Bawa SELURUH data order (termasuk pengiriman/kemasan dari POS & rencana paket
+    // terbaru, termasuk kemasan yang diganti petugas) ke step label.
+    var ordFull = Object.assign({}, orderSnapshot);
+    if(_packingPlanAktif && _packingPlanAktif.boxes && !_packingPlanAktif.warning){ ordFull.packingPlan=_packingPlanAktif.boxes; ordFull.packagingUsage=_packingPlanAktif.usage; }
+    mulaiLabelResi(ordFull);
   }).catch(function(err){
     toast('Gagal: '+err.message,'err');
     btn.textContent = '✅ Selesai Picking'; btn.disabled = false;
@@ -2281,10 +2708,337 @@ function updatePackChecklistState(){
   document.getElementById('btn-konfirmasi-label').disabled = !(done===total);
 }
 
+function volumeProdukCm3(p){ return (Number(p.panjangCm)||0)*(Number(p.lebarCm)||0)*(Number(p.tinggiCm)||0); }
+function volumeKemasanCm3(m){ return (Number(m.panjangDalamCm)||0)*(Number(m.lebarDalamCm)||0)*(Number(m.tinggiDalamCm)||0); }
+function tipeBolehUntukOrder(m, tipe){
+  if((m.jenis==='paperbag'||m.jenis==='kantong_pe') && tipe!=='dalam_kota') return false;
+  if(m.jenis==='dus'||m.jenis==='paperbag'||m.jenis==='kantong_pe') return true;
+  return false;
+}
+function dimensiProdukMuAt(p,m){
+  var pd=[Number(p.panjangCm)||0,Number(p.lebarCm)||0,Number(p.tinggiCm)||0];
+  var md=[Number(m.panjangDalamCm)||0,Number(m.lebarDalamCm)||0,Number(m.tinggiDalamCm)||0];
+  if(pd.some(function(x){return x<=0;}) || md.some(function(x){return x<=0;})) return true;
+  var perms=[[0,1,2],[0,2,1],[1,0,2],[1,2,0],[2,0,1],[2,1,0]];
+  return perms.some(function(a){return pd[a[0]]<=md[0]&&pd[a[1]]<=md[1]&&pd[a[2]]<=md[2];});
+}
+function simulasiPaket(order, material){
+  var lines=(order.items||[]).map(function(it){
+    var p=STATE.products.find(function(x){return wmsSkuKey(x.sku)===wmsSkuKey(it.sku);})||{};
+    return {sku:it.sku,nama:it.nama||p.nama||it.sku,sisa:Number(it.qty)||0,berat:Number(p.beratGram)||0,volume:volumeProdukCm3(p),product:p};
+  }).filter(function(x){return x.sisa>0;});
+  var maxWeight=Number(material.maxBeratGram)||0, maxQty=Number(material.maxQty)||0, maxVol=volumeKemasanCm3(material);
+  var useWeight=maxWeight>0 && lines.every(function(x){return x.berat>0;});
+  var useVolume=maxVol>0 && lines.every(function(x){return x.volume>0;});
+  if(!useWeight && !maxQty && !useVolume) return null;
+  if(lines.some(function(x){return !dimensiProdukMuAt(x.product,material);})) return null;
+  var totalLeft=lines.reduce(function(a,x){return a+x.sisa;},0), boxes=[], guard=0;
+  var tareWeight=Number(material.beratKosongGram)||0;
+  // Produk berdimensi besar dimasukkan lebih dahulu; volume/berat menjadi batas kapasitas estimasi.
+  lines.sort(function(a,b){return b.volume-a.volume || b.berat-a.berat || a.nama.localeCompare(b.nama,'id');});
+  while(totalLeft>0 && guard++<1000){
+    var box={no:boxes.length+1,materialId:material.id,materialName:material.nama,jenis:material.jenis,items:[],qty:0,beratGram:tareWeight,volumeCm3:0};
+    for(var i=0;i<lines.length;i++){
+      var line=lines[i];
+      while(line.sisa>0){
+        var nextQty=box.qty+1, nextWeight=box.beratGram+line.berat, nextVol=box.volumeCm3+line.volume;
+        if(maxQty && nextQty>maxQty) break;
+        if(useWeight && nextWeight>maxWeight) break;
+        if(useVolume && nextVol>maxVol) break;
+        var row=box.items.find(function(x){return x.sku===line.sku;});
+        if(row) row.qty++; else box.items.push({sku:line.sku,nama:line.nama,qty:1});
+        box.qty=nextQty; box.beratGram=nextWeight; box.volumeCm3=nextVol; line.sisa--; totalLeft--;
+      }
+    }
+    if(box.qty===0) return null;
+    boxes.push(box);
+  }
+  if(totalLeft>0) return null;
+  return boxes;
+}
+/* =====================================================================
+   RENCANA PACKING — mengikuti instruksi kemasan dari POS
+   - Dalam Kota : memakai kemasan pilihan kasir (Paper Bag / Plastik PEX / Dus tanpa Wrapping).
+   - Luar Kota & Export : template baku (kemasan yang di Setting Kemasan ditandai "baku").
+   WMS memilih UKURAN yang paling pas dari kemasan yang terdaftar untuk pilihan itu,
+   menghitung jumlah paket dari berat + dimensi + kapasitas, lalu membagi isi tiap paket.
+   Petugas boleh mengganti kemasan kapan saja (alasan dicatat, tanpa persetujuan).
+===================================================================== */
+var JENIS_PENYERTA=[['bubble_wrap','Bubble wrap'],['wrapping_box','Wrapping box'],['lakban','Lakban'],['plastik_luar','Plastik pelindung luar'],['pengganjal','Pengganjal / void fill'],['silica_gel','Silica gel'],['sticker_fragile','Stiker fragile']];
+var IKON_PENYERTA={bubble_wrap:'🫧',wrapping_box:'🎁',lakban:'📏',plastik_luar:'🛍️',pengganjal:'🧻',silica_gel:'💧',sticker_fragile:'⚠️'};
+var POS_KEMASAN_LABEL={paper_bag:'Paper Bag',plastik_pex:'Kantong Plastik PEX',dus_polos:'Dus tanpa Wrapping',baku:'Template Baku (Luar Kota / Export)'};
+var POS_KEMASAN_JENIS={paper_bag:'paperbag',plastik_pex:'kantong_pe',dus_polos:'dus',baku:'dus'};
+var JENIS_KEMASAN_UTAMA=['dus','paperbag','kantong_pe'];
+var ALASAN_GANTI=['Barang tidak muat','Melebihi kapasitas / berat','Kemasan terlalu besar','Stok kemasan habis','Barang rapuh, butuh lebih aman','Lainnya'];
+
+function kodeKemasanPOS(order){
+  if(!order) return '';
+  if(tipePackingDariAlamat(order)!=='dalam_kota') return 'baku';
+  var k=order.pengiriman && order.pengiriman.kemasan;
+  return POS_KEMASAN_JENIS[k] ? k : '';
+}
+function labelKemasanPOS(order){ var k=kodeKemasanPOS(order); return k?POS_KEMASAN_LABEL[k]:''; }
+function kemasanUtamaAktif(){
+  return STATE.packagingMaterials.filter(function(m){return m.aktif!==false && JENIS_KEMASAN_UTAMA.indexOf(m.jenis)>=0;});
+}
+function kunciUkuranKemasan(m){ return volumeKemasanCm3(m)||Number(m.maxQty)||999999; }
+function kandidatKemasanOrder(order){
+  var kode=kodeKemasanPOS(order), utama=kemasanUtamaAktif();
+  if(!kode){
+    var tipe=tipePackingDariAlamat(order);
+    return {kode:'', list:utama.filter(function(m){return tipeBolehUntukOrder(m,tipe);})};
+  }
+  var tepat=utama.filter(function(m){return m.untukPOS===kode;});
+  if(tepat.length) return {kode:kode,list:tepat};
+  return {kode:kode,list:utama.filter(function(m){return !m.untukPOS && m.jenis===POS_KEMASAN_JENIS[kode];})};
+}
+function beratIsiItems(items){
+  return (items||[]).reduce(function(t,it){
+    var p=STATE.products.find(function(x){return wmsSkuKey(x.sku)===wmsSkuKey(it.sku);})||{};
+    return t+(Number(p.beratGram)||0)*(Number(it.qty)||0);
+  },0);
+}
+function usageDariBoxes(boxes){
+  var usage=[], idx={};
+  function tambah(mat,qty,mode){
+    if(!(qty>0)) return;
+    if(idx[mat.id]==null){ idx[mat.id]=usage.length; usage.push({materialId:mat.id,nama:mat.nama,estimatedQty:0,actualQty:0,qty:0,satuan:mat.satuan||'pcs',metodeHitung:mode||'per_paket'}); }
+    var u=usage[idx[mat.id]]; u.estimatedQty+=qty; u.actualQty+=qty; u.qty+=qty;
+  }
+  (boxes||[]).forEach(function(b){
+    var mat=STATE.packagingMaterials.find(function(x){return x.id===b.materialId;});
+    if(!mat) return;
+    tambah(mat,1,'per_paket');
+    var recipe=Array.isArray(mat.supportingMaterials)?mat.supportingMaterials:[];
+    recipe.forEach(function(r){
+      var m=STATE.packagingMaterials.find(function(x){return x.id===r.materialId;});
+      if(!m||m.aktif===false) return;
+      var mode=r.metodeHitung||'per_paket', q=0;
+      var L=Number(mat.panjangDalamCm)||0, W=Number(mat.lebarDalamCm)||0, H=Number(mat.tinggiDalamCm)||0;
+      var factor=1+(Number(m.wastePct)||0)/100, layers=Math.max(1,Number(m.lapisan)||1);
+      if(mode==='bubble_wrap' && L>0 && W>0 && H>0 && Number(r.lebarRollCm||m.lebarRollCm)>0){
+        q=(2*(L*W+L*H+W*H))/(Number(r.lebarRollCm||m.lebarRollCm)*100)*layers*factor;
+      } else if(mode==='lakban' && L>0 && W>0 && H>0){
+        q=(2*(L+W)+L)*layers/100*factor;
+      } else { q=(Number(r.qtyPerPackage)||1)*factor; }
+      tambah(m,q,mode);
+    });
+  });
+  usage.forEach(function(u){ u.estimatedQty=Number(u.estimatedQty.toFixed(2)); u.actualQty=Number(u.actualQty.toFixed(2)); u.qty=u.actualQty; });
+  return usage;
+}
+function hitungRencanaPacking(order){
+  var kode=kodeKemasanPOS(order), labelPOS=labelKemasanPOS(order);
+  var kand=kandidatKemasanOrder(order);
+  var tested=kand.list.map(function(m){return {material:m,boxes:simulasiPaket(order,m)};}).filter(function(x){return x.boxes&&x.boxes.length;});
+  tested.sort(function(a,b){
+    if(a.boxes.length!==b.boxes.length) return a.boxes.length-b.boxes.length;
+    return kunciUkuranKemasan(a.material)-kunciUkuranKemasan(b.material);
+  });
+  if(!tested.length){
+    var all=(order.items||[]).map(function(it){return {sku:it.sku,nama:it.nama,qty:Number(it.qty)||0};});
+    var pesan;
+    if(!kand.list.length) pesan=(kode?('Belum ada kemasan untuk pilihan POS "'+labelPOS+'" di menu 📦 Kemasan.'):'Belum ada kemasan terdaftar di menu 📦 Kemasan.');
+    else pesan='Data kemasan atau produk belum lengkap / produk tidak muat, sehingga WMS belum bisa menghitung otomatis (cek dimensi, berat maks, qty maks kemasan serta berat & dimensi produk).';
+    return {boxes:[{no:1,materialId:'',materialName:'Kemasan belum ditentukan',jenis:'unknown',items:all,qty:all.reduce(function(a,x){return a+x.qty;},0),beratGram:0,lokasi:'',diganti:false}],usage:[],warning:pesan+' Pilih kemasan secara manual di tabel.',kemasanPOS:labelPOS};
+  }
+  var chosen=tested[0], boxes=chosen.boxes;
+  // Perkecil kemasan paket yang isinya sedikit (hindari kemasan kebesaran) bila ada ukuran lebih kecil yang muat.
+  var kecil=kand.list.slice().sort(function(a,b){return kunciUkuranKemasan(a)-kunciUkuranKemasan(b);});
+  var batas=kunciUkuranKemasan(chosen.material);
+  boxes=boxes.map(function(b){
+    for(var i=0;i<kecil.length;i++){
+      var m=kecil[i];
+      if(m.id===b.materialId || kunciUkuranKemasan(m)>=batas) break;
+      var sim=simulasiPaket({items:b.items},m);
+      if(sim && sim.length===1){ var nb=sim[0]; nb.no=b.no; return nb; }
+    }
+    return b;
+  });
+  boxes.forEach(function(b,i){
+    var m=STATE.packagingMaterials.find(function(x){return x.id===b.materialId;})||{};
+    b.no=i+1; b.lokasi=m.lokasiPenyimpanan||''; b.diganti=false;
+    b.saranMaterialId=b.materialId; b.saranMaterialName=b.materialName;
+  });
+  return {boxes:boxes,usage:usageDariBoxes(boxes),warning:'',kemasanPOS:labelPOS};
+}
+function planUntukOrder(order){
+  if(order.packingPlan && order.packingPlan.length){
+    return {boxes:order.packingPlan,usage:(order.packagingUsage&&order.packagingUsage.length)?order.packagingUsage:usageDariBoxes(order.packingPlan),warning:'',kemasanPOS:labelKemasanPOS(order)};
+  }
+  return hitungRencanaPacking(order);
+}
+function ringkasKemasanHtml(boxes){
+  var urut=[], peta={};
+  (boxes||[]).forEach(function(b){
+    var k=b.materialName||'-';
+    if(!peta[k]){ peta[k]={nama:k,n:0,lokasi:b.lokasi||''}; urut.push(peta[k]); }
+    peta[k].n++;
+  });
+  return urut.map(function(x){return '<b>'+x.nama+' × '+x.n+'</b>'+(x.lokasi?' (📍 '+x.lokasi+')':'');}).join(', ');
+}
+function ringkasanKemasanOrderHtml(o){
+  try{
+    var plan=planUntukOrder(o), labelPOS=plan.kemasanPOS||labelKemasanPOS(o), n=plan.boxes.length;
+    var isi=plan.warning?'':plan.boxes.map(function(b){
+      return '<div class="mini">Paket '+b.no+'/'+n+' — '+(b.materialName||'-')+': '+(b.items||[]).map(function(i){return i.nama+' ×'+i.qty;}).join(', ')+'</div>';
+    }).join('');
+    return '<div class="pack-hint'+(plan.warning?' warn':'')+'">'+(labelPOS?'Pilihan kasir: <b>'+labelPOS+'</b><br>':'')+
+      (plan.warning?('⚠️ '+plan.warning):('📦 <b>Siapkan kemasan:</b> '+ringkasKemasanHtml(plan.boxes)+' — total '+n+' paket'))+isi+'</div>';
+  }catch(e){ return ''; }
+}
+function tugaskanPickKePaket(alokasi, boxes){
+  var butuh={};
+  (boxes||[]).forEach(function(b){ (b.items||[]).forEach(function(it){ var k=wmsSkuKey(it.sku); (butuh[k]=butuh[k]||[]).push({no:b.no,sisa:Number(it.qty)||0}); }); });
+  alokasi.forEach(function(a){
+    a.paket=[]; var sisa=a.qty, q=butuh[wmsSkuKey(a.sku)]||[];
+    for(var j=0;j<q.length&&sisa>0;j++){
+      if(q[j].sisa<=0) continue;
+      var t=Math.min(sisa,q[j].sisa); q[j].sisa-=t; sisa-=t; a.paket.push({no:q[j].no,qty:t});
+    }
+  });
+}
+function cekMuatPaket(box,mat){
+  var w=[], items=box.items||[], berat=Number(mat.beratKosongGram)||0, qty=0, vol=0, besar=false;
+  items.forEach(function(it){
+    var p=STATE.products.find(function(x){return wmsSkuKey(x.sku)===wmsSkuKey(it.sku);})||{};
+    berat+=(Number(p.beratGram)||0)*it.qty; qty+=Number(it.qty)||0; vol+=volumeProdukCm3(p)*it.qty;
+    if(!dimensiProdukMuAt(p,mat)) besar=true;
+  });
+  var mv=volumeKemasanCm3(mat);
+  if(Number(mat.maxBeratGram)>0 && berat>Number(mat.maxBeratGram)) w.push('berat melebihi batas');
+  if(Number(mat.maxQty)>0 && qty>Number(mat.maxQty)) w.push('jumlah melebihi kapasitas');
+  if(mv>0 && vol>mv) w.push('volume melebihi isi kemasan');
+  if(besar) w.push('ada produk yang dimensinya tidak muat');
+  if(mv>0 && vol>0 && vol<mv*0.25) w.push('kemasan terlalu besar untuk isinya');
+  return w;
+}
+var _packingPlanAktif=null;
+function planPanelHtml(order,plan,ctx){
+  var n=plan.boxes.length, html='';
+  var terkunci=!!order.packagingUsageRecordedAt;
+  var labelPOS=plan.kemasanPOS||labelKemasanPOS(order);
+  if(labelPOS) html+='<div class="hint-txt" style="margin-top:0">Instruksi dari POS: <b>'+labelPOS+'</b></div>';
+  if(plan.warning) html+='<div class="pack-hint warn">⚠️ '+plan.warning+'</div>';
+  else html+='<div class="pack-hint">📦 <b>Ambil kemasan:</b> '+ringkasKemasanHtml(plan.boxes)+'<br>Total '+n+' paket — label dicetak '+n+' lembar (Paket 1/'+n+' sampai '+n+'/'+n+').</div>';
+  var mats=kemasanUtamaAktif();
+  var optMat='<option value="">-- ganti ke --</option>'+mats.map(function(m){return '<option value="'+m.id+'">'+m.nama+'</option>';}).join('');
+  var optAlasan='<option value="">-- alasan --</option>'+ALASAN_GANTI.map(function(a){return '<option>'+a+'</option>';}).join('');
+  html+='<div class="tbl-wrap"><table><thead><tr><th>Paket</th><th>Kemasan</th><th>Isi paket</th><th>Berat est.</th><th>Ganti kemasan / OK</th></tr></thead><tbody>';
+  html+=plan.boxes.map(function(b,i){
+    var okBtn=b.okAt?'<span class="badge green" title="Dikonfirmasi '+(b.okOleh||'-')+'">✅ OK'+(b.okOleh?' · '+b.okOleh:'')+'</span>':
+      (terkunci?'<span class="badge amber">Belum di-OK</span>':'<button class="btn sm primary" type="button" onclick="okKemasanPaket('+i+',\''+ctx+'\')">✅ OK</button>');
+    var ganti=(terkunci||!mats.length)?'<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><span class="mini">'+(terkunci?'Terkunci (label sudah disimpan)':'Belum ada kemasan terdaftar')+'</span>'+okBtn+'</div>':
+      '<div style="display:flex;gap:4px;flex-wrap:wrap;min-width:240px"><select id="gk-mat-'+ctx+'-'+i+'">'+optMat+'</select><select id="gk-alasan-'+ctx+'-'+i+'">'+optAlasan+'</select><input id="gk-cat-'+ctx+'-'+i+'" placeholder="Catatan (opsional)" style="min-width:120px"><button class="btn sm" onclick="gantiKemasanPaket('+i+',\''+ctx+'\')">Ganti</button>'+okBtn+'</div>';
+    return '<tr><td><b>'+b.no+'/'+n+'</b></td><td><b>'+(b.materialName||'-')+'</b>'+(b.lokasi?'<div class="mini">📍 '+b.lokasi+'</div>':'')+
+      (b.diganti?'<div class="mini" style="color:#FFB547">🔄 diganti dari '+(b.saranMaterialName||'-')+' — '+(b.alasanGanti||'')+'</div>':'')+'</td><td>'+
+      (b.items||[]).map(function(it){return it.nama+' × '+it.qty;}).join('<br>')+'</td><td>'+Math.round(Number(b.beratGram)||0)+' gr</td><td>'+ganti+'</td></tr>';
+  }).join('');
+  html+='</tbody></table></div>';
+  var nOk=plan.boxes.filter(function(b){return b.okAt;}).length;
+  if(!plan.warning) html+='<div class="mini" style="margin-top:6px">Klik <b>✅ OK</b> pada setiap paket setelah kemasannya selesai disiapkan sesuai perintah WMS ('+nOk+' dari '+n+' paket sudah OK).</div>';
+  return html;
+}
+function renderPickingPackingSummary(){
+  var el=document.getElementById('pick-packing-summary');
+  if(!el||!_pickingOrder||!_packingPlanAktif) return;
+  el.innerHTML='<div class="pack-box"><h3>📦 Siapkan kemasan lebih dulu, lalu ambil barang sesuai daftar</h3>'+planPanelHtml(_pickingOrder,_packingPlanAktif,'pick')+'</div>';
+}
+function okKemasanPaket(i,ctx){
+  var order=(ctx==='pick')?_pickingOrder:_labelOrder, plan=_packingPlanAktif;
+  if(!order||!plan||!plan.boxes[i]) return;
+  var box=plan.boxes[i];
+  if(!box.materialId){ toast('Kemasan paket ini belum ditentukan. Pilih kemasannya lewat Ganti dulu.','err'); return; }
+  box.okAt=new Date().toISOString(); box.okOleh=currentSession?currentSession.nama:'-';
+  order.packingPlan=plan.boxes;
+  if(typeof window.wmsSimpanRencanaPacking==='function' && order.id){
+    window.wmsSimpanRencanaPacking(order.id,plan.boxes,plan.usage).catch(function(e){ console.warn('gagal simpan OK kemasan',e); toast('OK berlaku di layar tapi belum tersimpan: '+e.message,'err'); });
+  }
+  toast('Paket '+box.no+'/'+plan.boxes.length+' ✅ OK');
+  rerenderPlanViews(ctx);
+}
+function gantiKemasanPaket(i,ctx){
+  var order=(ctx==='pick')?_pickingOrder:_labelOrder, plan=_packingPlanAktif;
+  if(!order||!plan||!plan.boxes[i]) return;
+  var matId=document.getElementById('gk-mat-'+ctx+'-'+i).value;
+  var alasan=document.getElementById('gk-alasan-'+ctx+'-'+i).value;
+  var cat=(document.getElementById('gk-cat-'+ctx+'-'+i).value||'').trim();
+  if(!matId){ toast('Pilih kemasan penggantinya','err'); return; }
+  if(!alasan){ toast('Pilih alasan penggantian','err'); return; }
+  var mat=STATE.packagingMaterials.find(function(x){return x.id===matId;}); if(!mat) return;
+  var box=plan.boxes[i];
+  if(box.materialId===matId){ toast('Itu kemasan yang sama','err'); return; }
+  var peringatan=cekMuatPaket(box,mat);
+  var dari={id:box.materialId||'',nama:box.materialName||''};
+  if(!box.diganti){ box.saranMaterialId=dari.id; box.saranMaterialName=dari.nama; }
+  var isi=beratIsiItems(box.items);
+  box.materialId=mat.id; box.materialName=mat.nama; box.jenis=mat.jenis; box.lokasi=mat.lokasiPenyimpanan||'';
+  box.beratGram=(Number(mat.beratKosongGram)||0)+isi;
+  box.diganti=true; box.alasanGanti=alasan+(cat?' — '+cat:'');
+  box.okAt=null; box.okOleh=''; // kemasan berubah -> perlu di-OK ulang
+  box.gantiOleh=currentSession?currentSession.nama:'-'; box.gantiAt=new Date().toISOString();
+  if(plan.boxes.every(function(b){return b.materialId;})) plan.warning='';
+  plan.usage=usageDariBoxes(plan.boxes);
+  order.packingPlan=plan.boxes; order.packagingUsage=plan.usage;
+  var pesan='Kemasan Paket '+box.no+' diganti ke '+mat.nama+'.'+(peringatan.length?' ⚠️ Perkiraan: '+peringatan.join(', ')+' — tetap diizinkan.':'');
+  window.wmsGantiKemasan(order.id,plan.boxes,plan.usage,{boxNo:box.no,dariMaterialId:dari.id,dariNama:dari.nama,keMaterialId:mat.id,keNama:mat.nama,alasan:alasan,catatan:cat,peringatan:peringatan},currentSession?currentSession.nama:'-')
+    .then(function(){ toast(pesan); })
+    .catch(function(e){ toast('Penggantian berlaku di layar tapi belum tersimpan: '+e.message,'err'); });
+  rerenderPlanViews(ctx);
+}
+function rerenderPlanViews(ctx){
+  if(ctx==='pick') renderPickingPackingSummary(); else if(_labelOrder) renderPackingPlan(_labelOrder);
+}
+function renderPackingPlan(order){
+  var wrap=document.getElementById('packing-plan-preview'); if(!wrap) return;
+  _packingPlanAktif=planUntukOrder(order);
+  var plan=_packingPlanAktif;
+  var html=planPanelHtml(order,plan,'label');
+  html+='<div class="section-title" style="margin-top:12px">Estimasi dan pemakaian aktual bahan</div>';
+  html+='<div class="hint-txt">Estimasi dihitung dari kemasan yang dipakai. Ubah kolom aktual sesuai bahan yang benar-benar dipakai. Stok dipotong berdasarkan angka aktual ketika label disimpan.</div>';
+  html+='<div class="tbl-wrap"><table><thead><tr><th>Bahan</th><th>Estimasi</th><th>Aktual (dapat diedit)</th><th>Selisih</th><th>Satuan</th></tr></thead><tbody>';
+  html+=plan.usage.map(function(u,i){var est=Number(u.estimatedQty!=null?u.estimatedQty:u.qty)||0, act=Number(u.actualQty!=null?u.actualQty:u.qty)||0, diff=act-est;return '<tr><td>'+u.nama+'</td><td>'+est.toFixed(2)+'</td><td><input type="number" min="0" step="0.01" value="'+act+'" '+(order.packagingUsageRecordedAt?'disabled':'')+' onchange="ubahQtyPemakaianRencana('+i+',this.value)" style="max-width:110px"></td><td>'+((diff>0?'+':'')+diff.toFixed(2))+'</td><td>'+(u.satuan||'pcs')+'</td></tr>';}).join('');
+  html+='</tbody></table></div>';
+  if(!order.packagingUsageRecordedAt){
+    var tipe=tipePackingDariAlamat(order);
+    var opts=STATE.packagingMaterials.filter(function(m){return m.aktif!==false && (m.jenis!=='paperbag'&&m.jenis!=='kantong_pe'||tipe==='dalam_kota');}).map(function(m){return '<option value="'+m.id+'">'+m.nama+'</option>';}).join('');
+    html+='<div class="form-row" style="margin-top:8px"><div class="fld"><label>Tambahkan bahan yang benar-benar dipakai</label><select id="packing-extra-material"><option value="">-- Pilih bahan --</option>'+opts+'</select></div><div class="fld"><label>Jumlah</label><input id="packing-extra-qty" type="number" min="0.1" step="0.1" value="1"></div></div><button class="btn sm" onclick="tambahBahanKeRencana()">＋ Tambahkan pemakaian</button>';
+    html+=' <button class="btn sm" style="margin-top:8px" onclick="hitungUlangPacking()">↻ Hitung ulang rencana</button>';
+  } else { html+='<div class="hint-txt">Pemakaian bahan untuk invoice ini sudah dicatat. Cetak ulang tidak akan mengurangi stok lagi.</div>'; }
+  wrap.innerHTML=html;
+}
+function ubahQtyPemakaianRencana(idx,value){
+  if(!_packingPlanAktif||!_packingPlanAktif.usage[idx]) return;
+  var q=Number(value); if(!Number.isFinite(q)||q<0) q=0;
+  _packingPlanAktif.usage[idx].actualQty=q;
+  _packingPlanAktif.usage[idx].qty=q;
+}
+function tambahBahanKeRencana(){
+  if(!_packingPlanAktif||!_labelOrder) return;
+  var id=document.getElementById('packing-extra-material').value;
+  var qty=Number(document.getElementById('packing-extra-qty').value);
+  if(!id||!(qty>0)){toast('Pilih bahan dan isi jumlahnya','err');return;}
+  var m=STATE.packagingMaterials.find(function(x){return x.id===id;}); if(!m)return;
+  var found=_packingPlanAktif.usage.find(function(x){return x.materialId===id;});
+  if(found){found.actualQty=(Number(found.actualQty!=null?found.actualQty:found.qty)||0)+qty;found.qty=found.actualQty;}
+  else _packingPlanAktif.usage.push({materialId:id,nama:m.nama,estimatedQty:0,actualQty:qty,qty:qty,satuan:m.satuan||'pcs',metodeHitung:'manual'});
+  renderPackingPlan(_labelOrder);
+}
+function hitungUlangPacking(){
+  if(!_labelOrder) return;
+  _labelOrder.packingPlan=null; _labelOrder.packagingUsage=null;
+  renderPackingPlan(_labelOrder);
+  var p=_packingPlanAktif;
+  if(p && !p.warning && typeof window.wmsSimpanRencanaPacking==='function'){
+    _labelOrder.packingPlan=p.boxes; _labelOrder.packagingUsage=p.usage;
+    window.wmsSimpanRencanaPacking(_labelOrder.id,p.boxes,p.usage).catch(function(e){ console.warn(e); });
+  }
+}
+
 function mulaiLabelResi(order){
   _labelOrder = order;
   _packChecked = {};
-  var tipePacking = order.tipePacking || 'dalam_kota';
+  var tipePacking = tipePackingDariAlamat(order);
   _packChecklistAktif = checklistItemsUntukTipe(tipePacking);
   setObStep(3);
   var labelTipe = PACKING_TIPE_LABEL[tipePacking] || tipePacking;
@@ -2306,6 +3060,7 @@ function mulaiLabelResi(order){
   renderPenerimaPreview(order);
 
   renderPackChecklist();
+  renderPackingPlan(order);
 }
 function batalLabelResi(){
   _labelOrder = null;
@@ -2321,7 +3076,7 @@ function cariOrderUntukLabel(id){
   return STATE.outbound.find(function(o){ return o.id===id; }) ||
          (STATE.handoverHistory||[]).find(function(o){ return o.id===id; });
 }
-/* ---------- Label Cetak — SATU desain standar, 1 halaman A6 ----------
+/* ---------- Label Cetak — SATU desain standar, dicetak 1 halaman A6 per paket ----------
    FIX (revisi diminta user): dulu ada 2 dokumen terpisah — "Label
    Pengiriman" & "Resi Outbond" — beda desain, beda tombol, bikin bingung
    staff gudang harus cetak yang mana. Sempat DIGABUNG jadi satu dokumen
@@ -2335,14 +3090,32 @@ function cariOrderUntukLabel(id){
    renderLabelA6() sehingga hasil cetak SELALU 1 dokumen yang sama: 1
    halaman A6 berisi barcode noOutbond + pengirim + penerima + info kirim
    + isi paket. */
-function renderLabelA6(order){
+/* ---------- Paket per invoice & kode scan per label ----------
+   1 invoice bisa punya beberapa paket (packingPlan). Tiap label paket punya
+   barcode UNIK: <noOutbond>-P<n>of<total>, mis. 041226SS0001-P2of4.
+   Invoice 1 paket tetap memakai noOutbond polos. Halaman Scan Out membaca
+   nomor paket dari barcode ini, jadi tiap paket tercatat sendiri-sendiri. */
+function daftarPaketOrder(order){
+  var p=(order&&Array.isArray(order.packingPlan))?order.packingPlan.filter(function(b){return b&&Array.isArray(b.items)&&b.items.length>0;}):[];
+  return p.length?p:[{items:(order&&order.items)||[],materialName:'',beratGram:(order&&order.beratGram)||0}];
+}
+function kodeScanPaket(order,n,total){
+  var base=(order&&(order.noOutbond||order.invoiceNo))||'';
+  return total>1?(base+'-P'+n+'of'+total):base;
+}
+function parseKodeScan(val){
+  var m=/^(.+)-P(\d+)of(\d+)$/i.exec(String(val||''));
+  return m?{base:m[1],no:parseInt(m[2],10),total:parseInt(m[3],10)}:{base:String(val||''),no:0,total:0};
+}
+function renderLabelA6(order, packageInfo, packageIndex, packageTotal){
   var pengirim = SASAGU_PENGIRIM;
   var penerima = resolveCustomer(order);
-  var items = order.items||[];
+  var items = (packageInfo && packageInfo.items) ? packageInfo.items : (order.items||[]);
   var itemsHtml = items.map(function(it){
-    return '<div><span>'+it.nama+' ('+it.sku+')</span><span>x'+it.qty+'</span></div>';
+    return '<div><span>'+it.nama+' ('+(it.sku||'-')+')</span><span>x'+it.qty+'</span></div>';
   }).join('');
   var totalQty = items.reduce(function(s,it){ return s + (Number(it.qty)||0); }, 0);
+  packageIndex=packageIndex||1; packageTotal=packageTotal||1;
   var tgl = new Date().toLocaleString('id-ID');
   // Nilai barcode: SELALU No. Outbond (nomor internal Sasagu, auto-generate
   // atomik sejak order dibuat di POS). SENGAJA bukan No. Resi ekspedisi:
@@ -2353,7 +3126,8 @@ function renderLabelA6(order){
   // (lihat prosesScanKurir) — jadi 1 barcode di label = 1 kunci pencarian
   // yang konsisten dari cetak sampai serah terima. Fallback ke invoiceNo
   // hanya untuk order lama sebelum fitur noOutbond ada.
-  var barcodeVal = order.noOutbond || order.invoiceNo || '';
+  var barcodeVal = kodeScanPaket(order, packageIndex, packageTotal);
+  var barcodeId = 'lbl-barcode-svg-'+packageIndex;
 
   function partyBlock(label, p){
     if(!p){
@@ -2371,48 +3145,66 @@ function renderLabelA6(order){
   document.getElementById('print-label-area').innerHTML =
     '<div class="lbl-a6">'+
       '<div class="lbl-head"><div class="lbl-brand">SASAGU<small>LABEL PENGIRIMAN</small></div>'+
-        '<div class="lbl-ekspedisi">'+(order.ekspedisi||'-')+'</div></div>'+
-      '<div class="lbl-barcode-wrap"><svg id="lbl-barcode-svg"></svg></div>'+
+        '<div style="text-align:right"><div class="lbl-ekspedisi">'+(order.ekspedisi||'-')+'</div><div class="lbl-paket">PAKET '+packageIndex+' / '+packageTotal+'</div></div></div>'+
+      '<div class="lbl-barcode-wrap"><svg id="'+barcodeId+'"></svg></div>'+
       '<div class="lbl-meta"><span>Invoice: '+(order.invoiceNo||'-')+(order.noResi?' • Resi: '+order.noResi:'')+'</span><span>'+tgl+'</span></div>'+
       '<div class="lbl-parties">'+partyBlock('Pengirim', pengirim)+partyBlock('Penerima', penerima)+'</div>'+
       '<div class="lbl-info"><div class="lbl-info-col">'+
-        '<div class="lbl-info-row"><span>Jenis Kirim</span><span>'+(PACKING_TIPE_LABEL[order.tipePacking||'dalam_kota']||'-')+'</span></div>'+
-        '<div class="lbl-info-row"><span>Berat</span><span>'+(order.beratGram?(order.beratGram+' gram'):'-')+'</span></div>'+
+        '<div class="lbl-info-row"><span>Jenis Kirim</span><span>'+(PACKING_TIPE_LABEL[tipePackingDariAlamat(order)]||'-')+'</span></div>'+
+        '<div class="lbl-info-row"><span>Berat</span><span>'+(packageInfo&&packageInfo.beratGram?Math.round(packageInfo.beratGram)+' gram':(order.beratGram?(order.beratGram+' gram'):'-'))+'</span></div>'+
       '</div><div class="lbl-info-col">'+
         '<div class="lbl-info-row"><span>Jumlah</span><span>'+(items.length||0)+' jenis / '+totalQty+' pcs</span></div>'+
-        '<div class="lbl-info-row"><span>Kasir</span><span>'+(order.kasir||'-')+'</span></div>'+
+        '<div class="lbl-info-row"><span>Paket</span><span>'+(packageIndex+'/'+packageTotal)+'</span></div>'+
       '</div></div>'+
+      (packageInfo&&packageInfo.materialName?'<div class="lbl-catatan">Kemasan: '+packageInfo.materialName+'</div>':'')+
       (order.catatanKirim ? '<div class="lbl-catatan">Catatan: '+order.catatanKirim+'</div>' : '')+
-      '<div class="lbl-items"><div class="lbl-items-label">Isi Paket</div>'+itemsHtml+'</div>'+
+      '<div class="lbl-items"><div class="lbl-items-label">Isi Paket '+packageIndex+' dari '+packageTotal+'</div>'+itemsHtml+'</div>'+
       '<div class="lbl-foot">Dokumen resmi gudang SASAGU</div>'+
     '</div>';
 
   // Gambar barcode setelah HTML ter-render, biar elemen svg-nya sudah ada di DOM.
   if(barcodeVal && window.JsBarcode && window.__barcodeLibReady !== false){
     try{
-      JsBarcode('#lbl-barcode-svg', barcodeVal, { format:'CODE128', displayValue:true, fontSize:11, height:44, width:1.7, margin:0 });
+      JsBarcode('#'+barcodeId, barcodeVal, { format:'CODE128', displayValue:true, fontSize:11, height:44, width:1.7, margin:0 });
     }catch(e){
       console.error('Gagal gambar barcode label', e);
-      var svgEl = document.getElementById('lbl-barcode-svg');
+      var svgEl = document.getElementById(barcodeId);
       if(svgEl) svgEl.outerHTML = '<div class="lbl-barcode-fallback">⚠️ Barcode gagal digambar — cetak ulang label ini</div>';
     }
   } else if(barcodeVal){
     // Library JsBarcode gagal dimuat dari semua sumber CDN (lihat <script>
     // loader di <head>) — TAMPILKAN PERINGATAN JELAS di label, jangan
     // biarkan kotak barcode kosong tanpa penjelasan seperti sebelumnya.
-    var svgEl2 = document.getElementById('lbl-barcode-svg');
+    var svgEl2 = document.getElementById(barcodeId);
     if(svgEl2) svgEl2.outerHTML = '<div class="lbl-barcode-fallback">⚠️ Barcode gagal dimuat (cek internet)<br>Kode: '+barcodeVal+'<br>Cetak ulang setelah internet tersambung</div>';
   }
 }
 // Alias — dipertahankan supaya semua pemanggil lama (onclick di HTML,
 // dan konfirmasiLabelResi di bawah) tidak perlu diubah.
-function renderPrintLabel(order){ renderLabelA6(order); }
+function renderLabelBatch(order){
+  var boxes=daftarPaketOrder(order);
+  document.getElementById('print-label-area').innerHTML=boxes.map(function(b,i){
+    // Render memakai template label A6 yang sama; tiap paket hanya mengganti isi dan nomor paket.
+    renderLabelA6(order,b,i+1,boxes.length);
+    var html=document.getElementById('print-label-area').innerHTML;
+    return html;
+  }).join('');
+  // Barcode dibuat ulang untuk setiap label: kode UNIK per paket (lihat kodeScanPaket).
+  var svgs=document.querySelectorAll('#print-label-area .lbl-barcode-wrap svg');
+  svgs.forEach(function(svg,idx){
+    var barcodeVal=kodeScanPaket(order,idx+1,boxes.length);
+    if(barcodeVal && window.JsBarcode && window.__barcodeLibReady!==false){
+      try{ JsBarcode(svg,barcodeVal,{format:'CODE128',displayValue:true,fontSize:11,height:44,width:1.7,margin:0}); }
+      catch(e){ svg.outerHTML='<div class="lbl-barcode-fallback">Barcode gagal digambar — cetak ulang label ini</div>'; }
+    } else if(barcodeVal){ svg.outerHTML='<div class="lbl-barcode-fallback">Barcode gagal dimuat (cek internet)<br>Kode: '+barcodeVal+'</div>'; }
+  });
+}
+function renderPrintLabel(order){ renderLabelBatch(order); }
 function cetakLabelOutbound(id){
   var order = cariOrderUntukLabel(id);
   if(!order){ toast('Order tidak ditemukan untuk dicetak','err'); return; }
   if(!order.labelAt){ toast('Order ini belum dibuatkan label resi.','err'); return; }
-  renderLabelA6(order);
-  // Kasih jeda sedikit supaya konten label sempat ke-render sebelum dialog print browser muncul.
+  renderLabelBatch(order);
   setTimeout(function(){ window.print(); }, 80);
 }
 function konfirmasiLabelResi(){
@@ -2431,9 +3223,15 @@ function konfirmasiLabelResi(){
   if(doneChecklist < totalChecklist){ toast('Lengkapi dulu Standar Packing (centang semua)','err'); return; }
 
   var order = _labelOrder;
-  window.wmsSimpanLabelResi(order.id, { ekspedisi:ekspedisi, noResi:noResi, catatan:catatan, beratGram:berat, packingChecklist:_packChecklistAktif.slice() }, currentSession.nama).then(function(){
+  var plan=_packingPlanAktif||hitungRencanaPacking(order);
+  if(!plan.warning){
+    var belumOk=(plan.boxes||[]).filter(function(b){return !b.okAt;}).length;
+    if(belumOk>0){ toast('Klik ✅ OK pada setiap paket di tabel kemasan dulu ('+belumOk+' paket belum di-OK)','err'); return; }
+  }
+  window.wmsSimpanLabelResi(order.id, { ekspedisi:ekspedisi, noResi:noResi, catatan:catatan, beratGram:berat, tipePacking:tipePackingDariAlamat(order), packingChecklist:_packChecklistAktif.slice(), packingPlan:plan.boxes, packagingUsage:plan.usage }, currentSession.nama).then(function(){
     toast('🏷️ Label resi tersimpan, label dicetak! Tempel ke paket, lalu taruh di area kirim — serah terima ke kurir diproses lewat menu 🚚 Serah Terima Kurir.');
     order.ekspedisi = ekspedisi; order.noResi = noResi; order.beratGram = berat; order.catatanKirim = catatan;
+    order.packingPlan=plan.boxes; order.packagingUsage=plan.usage; if(plan.usage.length) order.packagingUsageRecordedAt=order.packagingUsageRecordedAt||new Date().toISOString();
     // FIX: alur "Ambil & Kemas" SENGAJA berhenti di sini (cetak label),
     // TIDAK lagi lompat ke step Handover Kurir — itu sekarang halaman
     // terpisah (page-kurir) yang dikerjakan staff lain. Balik ke Step 1
@@ -2486,60 +3284,87 @@ function onScanKurirInput(event){
 function tampilkanHasilScanKurir(html){
   document.getElementById('scan-kurir-result').innerHTML = html;
 }
+function kartuScan(warna,judul,isi){
+  var w={hijau:['rgba(0,229,155,.06)','rgba(0,229,155,.2)','#00E59B'],kuning:['rgba(255,181,71,.08)','rgba(255,181,71,.3)','#FFB547'],merah:['rgba(255,82,82,.08)','rgba(255,82,82,.25)','#FF5252']}[warna];
+  return '<div style="background:'+w[0]+';border:1px solid '+w[1]+';border-radius:14px;padding:16px;margin-top:6px"><div style="font-size:20px;font-weight:800;color:'+w[2]+'">'+judul+'</div>'+(isi?'<div style="font-size:12px;color:#9CA3AF;margin-top:6px">'+isi+'</div>':'')+'</div>';
+}
+function jamScan(iso){ try{ return new Date(iso).toLocaleTimeString('id-ID',{hour:'2-digit',minute:'2-digit'}); }catch(e){ return '-'; } }
+function progresPaketHtml(scans,total){
+  scans=scans||{}; var out='';
+  for(var i=1;i<=total;i++){
+    var sc=scans[i];
+    out+='<div style="display:flex;gap:8px;align-items:center;padding:3px 0;font-size:13px"><span class="badge '+(sc?'green':'gray')+'" style="min-width:86px;text-align:center">'+(sc?'✅':'⬜')+' Paket '+i+'/'+total+'</span><span style="color:#9CA3AF;font-size:12px">'+(sc?(jamScan(sc.at)+' • '+(sc.by||'-')+(sc.ekspedisi?(' • '+sc.ekspedisi):'')):'belum discan')+'</span></div>';
+  }
+  return out;
+}
 function prosesScanKurir(val){
   var scanEl = document.getElementById('scan-kurir');
-  // 1) Cek dulu ke riwayat yang SUDAH handover (cache lokal, instan) —
-  //    kalau ketemu di sini, ini jelas scan dobel, tidak perlu ke server.
-  var sudahDone = (STATE.handoverHistory||[]).find(function(o){ return o.noOutbond===val || o.noResi===val || o.invoiceNo===val; });
+  var kode = parseKodeScan(val);
+  function cocok(o){ return o.noOutbond===kode.base || o.noResi===kode.base || o.invoiceNo===kode.base; }
+  function fokus(){ setTimeout(function(){ scanEl.focus(); }, 50); }
+  // 1) Invoice yang SUDAH lengkap diserahterimakan (cache lokal, instan).
+  var sudahDone = (STATE.handoverHistory||[]).find(cocok);
   if(sudahDone){
     speakText('Double');
-    tampilkanHasilScanKurir(
-      '<div style="background:rgba(255,181,71,.08);border:1px solid rgba(255,181,71,.3);border-radius:14px;padding:16px;margin-top:6px">'+
-      '<div style="font-size:20px;font-weight:800;color:#FFB547">🔁 DOUBLE — "'+val+'"</div>'+
-      '<div style="font-size:12px;color:#9CA3AF;margin-top:6px">Paket ini sudah pernah diserahkan ke kurir sebelumnya. Invoice '+(sudahDone.invoiceNo||'-')+' • Ekspedisi: '+(sudahDone.ekspedisi||'-')+' • oleh '+(sudahDone.handoverBy||'-')+' • '+fmtTime(sudahDone.tglHandover)+'</div></div>'
-    );
-    setTimeout(function(){ scanEl.focus(); }, 50);
-    return;
+    tampilkanHasilScanKurir(kartuScan('kuning','🔁 DOUBLE — "'+val+'"','Semua paket invoice ini sudah diserahkan ke kurir. Invoice '+(sudahDone.invoiceNo||'-')+' • Ekspedisi: '+(sudahDone.ekspedisi||'-')+' • oleh '+(sudahDone.handoverBy||'-')+' • '+fmtTime(sudahDone.tglHandover)));
+    fokus(); return;
   }
-  // 2) Cari di antrean yang siap diserahkan (sudah dipicking & dilabel, belum handover).
-  var order = STATE.outbound.find(function(o){ return (o.noOutbond===val || o.noResi===val || o.invoiceNo===val) && o.status==='packed'; });
+  // 2) Cari di antrean siap serah terima (sudah dipicking & dilabel, belum lengkap).
+  var order = STATE.outbound.find(function(o){ return cocok(o) && o.status==='packed'; });
   if(!order || !order.labelAt){
     speakText('Kode tidak ditemukan');
-    tampilkanHasilScanKurir(
-      '<div style="background:rgba(255,82,82,.08);border:1px solid rgba(255,82,82,.25);border-radius:14px;padding:16px;margin-top:6px">'+
-      '<div style="font-size:20px;font-weight:800;color:#FF5252">❌ Tidak ditemukan — "'+val+'"</div>'+
-      '<div style="font-size:12px;color:#9CA3AF;margin-top:6px">Kode tidak cocok dengan paket manapun yang siap diserahkan. Cek lagi nomornya, atau pastikan label resi sudah dibuat di menu 📦 Ambil &amp; Kemas.</div></div>'
-    );
-    setTimeout(function(){ scanEl.focus(); }, 50);
-    return;
+    tampilkanHasilScanKurir(kartuScan('merah','❌ Tidak ditemukan — "'+val+'"','Kode tidak cocok dengan paket manapun yang siap diserahkan. Cek lagi nomornya, atau pastikan label resi sudah dibuat di menu 📦 Ambil &amp; Kemas.'));
+    fokus(); return;
   }
-  window.wmsKonfirmasiHandover(order.id, currentSession.nama).then(function(){
+  var total = daftarPaketOrder(order).length, no = kode.no, scans = order.paketScan||{};
+  if(!no){
+    if(total>1){
+      speakText('Scan label per paket');
+      tampilkanHasilScanKurir(kartuScan('kuning','📦 Invoice '+(order.invoiceNo||'-')+' punya '+total+' paket','Scan barcode pada <b>setiap label paket</b> (PAKET 1/'+total+' sampai '+total+'/'+total+'), bukan nomor invoice/resi. Jika label tidak berkode paket (label lama), cetak ulang labelnya dulu.<div style="margin-top:8px">'+progresPaketHtml(scans,total)+'</div>'));
+      fokus(); return;
+    }
+    no = 1;
+  } else if(kode.total!==total){
+    speakText('Label tidak sesuai');
+    tampilkanHasilScanKurir(kartuScan('merah','❌ Label tidak sesuai — "'+val+'"','Label ini menyebut '+kode.total+' paket, sedangkan sistem mencatat '+total+' paket untuk invoice ini. Cetak ulang label dari menu 📦 Ambil &amp; Kemas.'));
+    fokus(); return;
+  }
+  if(scans[no]){
+    speakText('Double');
+    tampilkanHasilScanKurir(kartuScan('kuning','🔁 DOUBLE — Paket '+no+'/'+total,'Paket ini sudah discan pukul '+jamScan(scans[no].at)+' oleh '+(scans[no].by||'-')+'.<div style="margin-top:8px">'+progresPaketHtml(scans,total)+'</div>'));
+    fokus(); return;
+  }
+  window.wmsScanOutPaket(order.id, no, currentSession.nama).then(function(r){
+    order.paketScan = r.scans;
     var namaEkspedisi = order.ekspedisi || 'Ekspedisi tidak diketahui';
-    speakText(namaEkspedisi);
-    var itemsHtml = (order.items||[]).map(function(it){ return '<div><span>'+it.nama+' ('+it.sku+')</span><span>x'+it.qty+'</span></div>'; }).join('');
+    speakText(r.lengkap ? (namaEkspedisi+', lengkap '+r.total+' paket') : (namaEkspedisi+', paket '+r.no+' dari '+r.total));
+    var itemsHtml = ((daftarPaketOrder(order)[r.no-1]||{}).items||[]).map(function(it){ return '<div><span>'+it.nama+' ('+it.sku+')</span><span>x'+it.qty+'</span></div>'; }).join('');
     tampilkanHasilScanKurir(
       '<div style="background:rgba(0,229,155,.06);border:1px solid rgba(0,229,155,.2);border-radius:14px;padding:16px;margin-top:6px">'+
-      '<div style="font-size:22px;font-weight:800;color:#00E59B">✅ '+namaEkspedisi+'</div>'+
-      '<div style="font-size:12px;color:#9CA3AF;margin:4px 0 10px">Invoice '+(order.invoiceNo||'-')+(order.noResi?(' • Resi '+order.noResi):'')+(order.beratGram?(' • '+order.beratGram+' gr'):'')+'</div>'+
+      '<div style="font-size:22px;font-weight:800;color:#00E59B">✅ '+namaEkspedisi+' — Paket '+r.no+'/'+r.total+'</div>'+
+      '<div style="font-size:12px;color:#9CA3AF;margin:4px 0 10px">Invoice '+(order.invoiceNo||'-')+(order.noResi?(' • Resi '+order.noResi):'')+' • '+(r.lengkap?'<b style="color:#00E59B">SEMUA PAKET LENGKAP, invoice selesai</b>':('<b style="color:#FFB547">'+r.jumlah+' dari '+r.total+' paket discan</b>'))+'</div>'+
+      '<div style="margin-bottom:10px">'+progresPaketHtml(r.scans,r.total)+'</div>'+
       '<div class="qi-items">'+itemsHtml+'</div></div>'
     );
+    renderScanPartial();
   }).catch(function(err){
-    // Race condition: order ini ternyata baru saja di-handover barusan
-    // (mis. discan 2x cepat, atau staff/scanner lain lebih dulu) — transaksi
-    // Firestore di wmsKonfirmasiHandover yang jadi sumber kebenaran akhir.
     if(String(err.message||'').indexOf('sudah pernah')>=0){
       speakText('Double');
-      tampilkanHasilScanKurir(
-        '<div style="background:rgba(255,181,71,.08);border:1px solid rgba(255,181,71,.3);border-radius:14px;padding:16px;margin-top:6px">'+
-        '<div style="font-size:20px;font-weight:800;color:#FFB547">🔁 DOUBLE — "'+val+'"</div>'+
-        '<div style="font-size:12px;color:#9CA3AF;margin-top:6px">Paket ini baru saja diserahkan (kemungkinan terscan 2x atau diproses staff lain hampir bersamaan).</div></div>'
-      );
+      tampilkanHasilScanKurir(kartuScan('kuning','🔁 DOUBLE — "'+val+'"','Paket ini baru saja diserahkan (kemungkinan terscan 2x atau diproses staff lain hampir bersamaan).'));
     } else {
       toast('Gagal: '+err.message,'err');
     }
-  }).finally(function(){
-    setTimeout(function(){ scanEl.focus(); }, 50);
-  });
+  }).finally(fokus);
+}
+// Invoice yang paketnya baru sebagian discan: ditampilkan supaya jelas paket mana yang belum diserahkan.
+function renderScanPartial(){
+  var el=document.getElementById('scan-partial'); if(!el) return;
+  var list=(STATE.outbound||[]).filter(function(o){ return o.status==='packed' && o.paketScan && Object.keys(o.paketScan).length>0; });
+  if(!list.length){ el.innerHTML=''; return; }
+  el.innerHTML='<div class="pack-box" style="margin-top:14px"><h3>⏳ Invoice yang paketnya belum lengkap discan</h3>'+list.map(function(o){
+    var total=daftarPaketOrder(o).length, sudah=Object.keys(o.paketScan).length;
+    return '<div style="padding:8px 0;border-bottom:1px dashed #394150"><b>'+(o.invoiceNo||'-')+'</b> <span class="badge amber">'+sudah+'/'+total+' paket</span> <span class="mini">'+(o.ekspedisi||'')+'</span>'+progresPaketHtml(o.paketScan,total)+'</div>';
+  }).join('')+'</div>';
 }
 function renderHandoverHistory(){
   var el = document.getElementById('handover-history');
@@ -2548,10 +3373,12 @@ function renderHandoverHistory(){
   var list = (STATE.handoverHistory||[]).filter(function(o){ return (o.tglHandover||'').slice(0,10)===todayStr; })
     .sort(function(a,b){ return new Date(b.tglHandover)-new Date(a.tglHandover); });
   if(list.length===0){ el.innerHTML = '<div style="text-align:center;padding:20px;color:#4B5563;font-size:13px">Belum ada handover hari ini</div>'; return; }
-  el.innerHTML = '<div class="tbl-wrap"><table><thead><tr><th>Invoice</th><th>No. Resi</th><th>Ekspedisi</th><th>Waktu</th><th>Oleh</th><th></th></tr></thead><tbody>'+
+  el.innerHTML = '<div class="tbl-wrap"><table><thead><tr><th>Invoice</th><th>No. Resi</th><th>Ekspedisi</th><th>Paket (waktu &amp; petugas scan)</th><th>Selesai</th><th></th></tr></thead><tbody>'+
     list.map(function(o){
+      var total=daftarPaketOrder(o).length, sc=o.paketScan||{};
+      var detail=Object.keys(sc).length?progresPaketHtml(sc,total):'<span class="mini">'+total+' paket (dicatat per invoice)</span>';
       return '<tr><td>'+(o.invoiceNo||'-')+'</td><td><span class="badge gray" style="font-family:monospace">'+(o.noResi||'-')+'</span></td><td>'+(o.ekspedisi||'-')+'</td>'+
-        '<td style="font-size:12px;color:#9CA3AF">'+fmtTime(o.tglHandover)+'</td><td style="font-size:12px">'+(o.handoverBy||'-')+'</td>'+
+        '<td>'+detail+'</td><td style="font-size:12px;color:#9CA3AF">'+fmtTime(o.tglHandover)+'<br>'+(o.handoverBy||'-')+'</td>'+
         '<td><button class="btn sm" onclick=\'cetakLabelOutbound('+esc(o.id)+')\'>🖨️ Label</button></td></tr>';
     }).join('')+
     '</tbody></table></div>';
@@ -2572,6 +3399,323 @@ function renderUserTable(){
   tb.innerHTML = WMS_ACCOUNTS.map(function(u){
     return '<tr><td>'+u.username+'</td><td>'+u.nama+'</td><td><span class="badge blue">'+u.role+'</span></td></tr>';
   }).join('');
+}
+
+/* ---------- Kemasan: master, stok, riwayat ---------- */
+function isiPilihanKemasanUtama(){
+  var el=document.getElementById('km-model-primary'); if(!el)return;
+  var prev=el.value, list=(STATE.packagingMaterials||[]).filter(function(m){return ['dus','paperbag','kantong_pe'].includes(m.jenis);});
+  el.innerHTML='<option value="">-- Pilih dus / paperbag / kantong --</option>'+list.map(function(m){return '<option value="'+m.id+'">'+m.nama+' ('+m.jenis+')</option>';}).join('');
+  if(list.some(function(m){return m.id===prev;}))el.value=prev;
+}
+function daftarStokPendukungModel(){
+  return (STATE.packagingMaterials||[]).filter(function(m){return JENIS_PENYERTA.map(function(j){return j[0];}).includes(m.jenis);});
+}
+function toggleBahanPendukungModel(){
+  var yes=document.getElementById('km-model-needs').value==='yes';
+  document.getElementById('km-supporting-editor').style.display=yes?'block':'none';
+  if(yes&&!document.querySelector('.km-support-row'))tambahBarisPendukungModel();
+}
+function tambahBarisPendukungModel(data){
+  var wrap=document.getElementById('km-supporting-rows');if(!wrap)return;
+  var row=document.createElement('div');row.className='km-support-row';
+  row.style.cssText='display:grid;grid-template-columns:2fr 1fr 1fr 1fr auto;gap:8px;align-items:end;padding:10px;border:1px solid #394150;border-radius:8px;margin:8px 0';
+  var opts=daftarStokPendukungModel().map(function(m){return '<option value="'+m.id+'" '+(data&&data.materialId===m.id?'selected':'')+'>'+m.nama+' (stok '+(Number(m.stok)||0)+' '+(m.satuan||'pcs')+')</option>';}).join('');
+  row.innerHTML='<div class="fld"><label>Bahan pendukung</label><select class="km-support-id"><option value="">-- Pilih bahan stok --</option>'+opts+'</select></div>'+
+    '<div class="fld"><label>Qty / paket</label><input class="km-support-qty" type="number" min="0" step="0.01" value="'+(data?Number(data.qtyPerPackage)||1:1)+'"></div>'+
+    '<div class="fld"><label>Metode hitung</label><select class="km-support-mode"><option value="per_paket">Tetap / paket</option><option value="bubble_wrap">Wrapping area</option><option value="lakban">Lakban keliling</option></select></div>'+
+    '<div class="fld"><label>Lebar roll (cm)</label><input class="km-support-roll" type="number" min="0" step="0.1" value="'+(data?Number(data.lebarRollCm)||0:0)+'"></div>'+
+    '<button class="btn sm" type="button">Hapus</button>';
+  row.querySelector('button').onclick=function(){row.remove();};
+  if(data&&data.metodeHitung)row.querySelector('.km-support-mode').value=data.metodeHitung;
+  wrap.appendChild(row);
+}
+function muatBahanPendukungModel(){
+  var id=document.getElementById('km-model-primary').value,m=(STATE.packagingMaterials||[]).find(function(x){return x.id===id;});
+  var rows=document.getElementById('km-supporting-rows');if(!rows)return;rows.innerHTML='';
+  if(m){
+    document.getElementById('km-model-needs').value=m.needsSupporting===false?'no':'yes';
+    document.getElementById('km-model-note').value=m.catatanModel||'';
+    (m.supportingMaterials||[]).forEach(function(r){tambahBarisPendukungModel(r);});
+  }
+  toggleBahanPendukungModel();
+}
+async function simpanModelKemasan(){
+  var id=document.getElementById('km-model-primary').value;
+  if(!id){toast('Pilih kemasan utama terlebih dahulu.','err');return;}
+  var needs=document.getElementById('km-model-needs').value==='yes',recipe=[];
+  if(needs){
+    var rows=Array.from(document.querySelectorAll('#km-supporting-rows .km-support-row'));
+    for(var row of rows){
+      var materialId=row.querySelector('.km-support-id').value,qty=Number(row.querySelector('.km-support-qty').value);
+      if(!materialId){toast('Pilih bahan pada setiap baris.','err');return;}
+      if(!(qty>0)){toast('Qty per paket harus lebih dari 0.','err');return;}
+      var m=STATE.packagingMaterials.find(function(x){return x.id===materialId;});
+      recipe.push({materialId:materialId,nama:m?m.nama:'',qtyPerPackage:qty,satuan:m?m.satuan:'pcs',
+        metodeHitung:row.querySelector('.km-support-mode').value,lebarRollCm:Number(row.querySelector('.km-support-roll').value)||0});
+    }
+    if(!recipe.length){toast('Pilih Ya lalu tambahkan minimal satu bahan pendukung.','err');return;}
+  }
+  try{
+    await window.wmsUpdatePackagingMaterial(id,{needsSupporting:needs,supportingMaterials:recipe,
+      catatanModel:document.getElementById('km-model-note').value.trim()});
+    toast('Model kemasan dan komposisi bahan pendukung berhasil disimpan.');
+  }catch(e){toast('Gagal menyimpan model: '+(e.message||e),'err');}
+}
+
+function toggleBundleSupportForm(){
+  var yes=document.getElementById('km-has-support').checked;
+  var box=document.getElementById('km-bundle-support');
+  box.style.display=yes?'block':'none';
+  if(yes&&!document.querySelector('#km-bundle-support-rows .km-bundle-row'))tambahBarisStokPendukung();
+}
+function tambahBarisStokPendukung(data){
+  var wrap=document.getElementById('km-bundle-support-rows');
+  var row=document.createElement('div');row.className='km-bundle-row';
+  row.style.cssText='border:1px solid var(--border,#ddd);border-radius:8px;padding:12px;margin:10px 0';
+  row.innerHTML='<div class="form-row three">'+
+    '<div class="fld"><label>Nama bahan pendukung</label><input class="km-b-name" placeholder="Contoh: Bubble wrap roll 50 cm"></div>'+
+    '<div class="fld"><label>Jenis bahan</label><select class="km-b-type"><option value="bubble_wrap">Bubble wrap</option><option value="wrapping_box">Wrapping box</option><option value="lakban">Lakban</option><option value="plastik_luar">Plastik pelindung luar</option><option value="pengganjal">Pengganjal / void fill</option><option value="silica_gel">Silica gel</option><option value="sticker_fragile">Stiker fragile</option></select></div>'+
+    '<div class="fld"><label>Satuan stok</label><select class="km-b-unit"><option>meter</option><option>pcs</option><option>roll</option><option>lembar</option><option>pak</option></select></div></div>'+
+    '<div class="form-row three">'+
+    '<div class="fld"><label>Stok awal</label><input class="km-b-stock" type="number" min="0" step="0.01" value="0"></div>'+
+    '<div class="fld"><label>Stok minimum</label><input class="km-b-min" type="number" min="0" step="0.01" value="0"></div>'+
+    '<div class="fld"><label>Lokasi penyimpanan stok</label><input class="km-b-location" placeholder="Contoh: Rak K-02"></div></div>'+
+    '<div class="form-row three">'+
+    '<div class="fld"><label>Estimasi pemakaian per paket</label><input class="km-b-usage" type="number" min="0" step="0.01" value="1"></div>'+
+    '<div class="fld"><label>Lebar roll (cm, bila relevan)</label><input class="km-b-roll" type="number" min="0" step="0.1"></div>'+
+    '<div class="fld"><label>Catatan</label><input class="km-b-note" placeholder="Opsional"></div></div>'+
+    '<button class="btn sm danger" type="button">Hapus bahan ini</button>';
+  row.querySelector('.km-b-name').value=data&&data.nama||'';
+  row.querySelector('button').onclick=function(){row.remove();};
+  wrap.appendChild(row);
+}
+async function simpanBundleKemasan(){
+  var btn=document.getElementById('km-save-bundle-btn'),status=document.getElementById('km-save-status');
+  var nama=document.getElementById('km-nama').value.trim();
+  if(!nama){toast('Nama kemasan utama wajib diisi.','err');return;}
+  if(!window._wmsFirebaseReady||typeof window.wmsAddPackagingBundle!=='function'){
+    toast('Koneksi database belum siap. Tunggu indikator Sync.','err');return;
+  }
+  var primary={nama:nama,jenis:document.getElementById('km-jenis').value,untukPOS:document.getElementById('km-untukpos').value,satuan:document.getElementById('km-satuan').value,
+    stok:Number(document.getElementById('km-stok').value)||0,stokMinimum:Number(document.getElementById('km-min').value)||0,
+    lokasiPenyimpanan:document.getElementById('km-lokasi').value.trim(),
+    panjangDalamCm:Number(document.getElementById('km-p').value)||0,lebarDalamCm:Number(document.getElementById('km-l').value)||0,tinggiDalamCm:Number(document.getElementById('km-t').value)||0,
+    beratKosongGram:Number(document.getElementById('km-beratkosong').value)||0,maxBeratGram:Number(document.getElementById('km-maxberat').value)||0,maxQty:Number(document.getElementById('km-maxqty').value)||0};
+  var supports=[];
+  if(document.getElementById('km-has-support').checked){
+    var rows=Array.from(document.querySelectorAll('#km-bundle-support-rows .km-bundle-row'));
+    if(!rows.length){toast('Tambahkan minimal satu bahan pendukung atau matikan pilihan tersebut.','err');return;}
+    for(var row of rows){
+      var n=row.querySelector('.km-b-name').value.trim();
+      if(!n){toast('Nama setiap bahan pendukung wajib diisi.','err');row.querySelector('.km-b-name').focus();return;}
+      supports.push({nama:n,jenis:row.querySelector('.km-b-type').value,satuan:row.querySelector('.km-b-unit').value,
+        stok:Number(row.querySelector('.km-b-stock').value)||0,stokMinimum:Number(row.querySelector('.km-b-min').value)||0,
+        lokasiPenyimpanan:row.querySelector('.km-b-location').value.trim(),
+        qtyPerPackage:Number(row.querySelector('.km-b-usage').value)||1,
+        lebarRollCm:Number(row.querySelector('.km-b-roll').value)||0,
+        catatan:row.querySelector('.km-b-note').value.trim()});
+    }
+  }
+  btn.disabled=true;btn.innerHTML='<span class="km-spinner" style="display:inline-block;width:14px;height:14px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;vertical-align:middle;animation:kmspin .7s linear infinite"></span> Menyimpan ke database...';
+  status.textContent='Sedang menyimpan kemasan utama dan bahan pendukung.';
+  try{
+    await window.wmsAddPackagingBundle(primary,supports,currentSession?currentSession.nama:'-');
+    status.innerHTML='<span style="color:#16a34a;font-weight:600">✓ Berhasil disimpan ke database.</span>';
+    toast('Semua data kemasan berhasil disimpan.');
+    ['km-nama','km-lokasi','km-p','km-l','km-t','km-maxberat','km-maxqty'].forEach(id=>document.getElementById(id).value='');
+    ['km-stok','km-min','km-beratkosong'].forEach(id=>document.getElementById(id).value='0');
+    document.getElementById('km-untukpos').value='';
+    document.getElementById('km-has-support').checked=false;
+    document.getElementById('km-bundle-support').style.display='none';
+    document.getElementById('km-bundle-support-rows').innerHTML='';
+  }catch(e){
+    console.error('Gagal menyimpan paket master kemasan:',e);
+    status.innerHTML='<span style="color:#dc2626;font-weight:600">✕ Gagal disimpan: '+(e.message||'Periksa koneksi database')+'</span>';
+    toast('Gagal menyimpan: '+(e.message||e),'err');
+  }finally{
+    btn.disabled=false;btn.textContent='💾 Simpan Semua';
+  }
+}
+function ubahStokKemasan(id){
+  var delta=Number(document.getElementById('km-delta-'+id).value);
+  var alasan=document.getElementById('km-alasan-'+id).value.trim();
+  if(!Number.isFinite(delta)||delta===0){toast('Isi perubahan stok, misalnya 10 atau -3','err');return;}
+  window.wmsAdjustPackagingStock(id,delta,alasan,currentSession?currentSession.nama:'-').then(function(){toast('Perubahan stok kemasan tersimpan (saldo boleh negatif)');}).catch(function(e){toast('Gagal: '+e.message,'err');});
+}
+function simpanAturanKemasan(id){
+  var data={maxBeratGram:document.getElementById('km-edit-berat-'+id).value,beratKosongGram:document.getElementById('km-edit-tare-'+id).value,maxQty:document.getElementById('km-edit-qty-'+id).value,
+    panjangDalamCm:document.getElementById('km-edit-p-'+id).value,lebarDalamCm:document.getElementById('km-edit-l-'+id).value,tinggiDalamCm:document.getElementById('km-edit-t-'+id).value,
+    autoUse:document.getElementById('km-edit-auto-'+id).checked,qtyPerPackage:document.getElementById('km-edit-qpp-'+id).value,
+    metodeHitung:document.getElementById('km-edit-mode-'+id).value,lebarRollCm:document.getElementById('km-edit-roll-'+id).value,
+    lapisan:document.getElementById('km-edit-layer-'+id).value,wastePct:document.getElementById('km-edit-waste-'+id).value};
+  var selPos=document.getElementById('km-edit-pos-'+id); if(selPos) data.untukPOS=selPos.value;
+  window.wmsUpdatePackagingMaterial(id,data).then(function(){toast('Aturan kemasan diperbarui');}).catch(function(e){toast('Gagal: '+e.message,'err');});
+}
+function kemasanPOSSelectHtml(m){
+  if(JENIS_KEMASAN_UTAMA.indexOf(m.jenis)<0) return '';
+  var o=[['','Otomatis menurut jenis'],['paper_bag','Paper Bag'],['plastik_pex','Plastik PEX'],['dus_polos','Dus tanpa Wrapping'],['baku','Template Baku Luar Kota/Export']];
+  return '<select id="km-edit-pos-'+m.id+'" style="grid-column:1/-1" title="Dipakai untuk pilihan POS">'+o.map(function(x){return '<option value="'+x[0]+'"'+((m.untukPOS||'')===x[0]?' selected':'')+'>Pilihan POS: '+x[1]+'</option>';}).join('')+'</select>';
+}
+function kxH(v){ return String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+var KX_METODE_LABEL={per_paket:'tetap / paket',bubble_wrap:'luas permukaan',lakban:'keliling'};
+function kxChipPenyerta(r){
+  var m=(STATE.packagingMaterials||[]).find(function(x){return x.id===r.materialId;});
+  if(!m) return '<span class="badge gray" title="Bahan sudah dihapus">⚠️ '+kxH(r.nama||'?')+' (tidak ditemukan)</span>';
+  var habis=Number(m.stok)<=0, off=m.aktif===false;
+  var ket=(r.metodeHitung==='bubble_wrap'||r.metodeHitung==='lakban')?KX_METODE_LABEL[r.metodeHitung]:((Number(r.qtyPerPackage)||1)+' '+kxH(m.satuan||'pcs')+'/paket');
+  return '<span class="badge '+(off?'gray':(habis?'red':'blue'))+'" title="Stok: '+(Number(m.stok)||0)+' '+kxH(m.satuan||'pcs')+'">'+(IKON_PENYERTA[m.jenis]||'🧰')+' '+kxH(m.nama)+' · '+ket+(habis&&!off?' · stok habis':'')+'</span>';
+}
+function renderKemasanCoverage(){
+  var el=document.getElementById('km-coverage'); if(!el) return;
+  var utama=kemasanUtamaAktif();
+  var baris=['paper_bag','plastik_pex','dus_polos','baku'].map(function(k){
+    var list=utama.filter(function(m){return m.untukPOS===k || (!m.untukPOS && m.jenis===POS_KEMASAN_JENIS[k]);});
+    var isi=list.map(function(m){
+      var lengkap=[m.panjangDalamCm,m.lebarDalamCm,m.tinggiDalamCm].every(function(x){return Number(x)>0;}) && (Number(m.maxBeratGram)>0||Number(m.maxQty)>0);
+      var dims=[m.panjangDalamCm,m.lebarDalamCm,m.tinggiDalamCm].every(function(x){return Number(x)>0;})?(m.panjangDalamCm+'×'+m.lebarDalamCm+'×'+m.tinggiDalamCm+' cm'):'dimensi belum diisi';
+      var rec=Array.isArray(m.supportingMaterials)?m.supportingMaterials:[];
+      var chips=rec.length?rec.map(kxChipPenyerta).join(' '):'<span style="color:#9CA3AF;font-size:12px">Belum ada bahan penyerta</span>';
+      return '<div style="padding:9px 0;border-bottom:1px dashed #394150">'+
+        '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><span><b>'+kxH(m.nama)+'</b> '+(lengkap?'✅':'⚠️ lengkapi data')+'</span>'+
+        '<button class="btn sm" type="button" onclick=\'openKemasanEditor('+esc(m.id)+')\'>✏️ Edit</button></div>'+
+        '<div class="mini" style="margin:3px 0 6px">'+dims+(Number(m.maxBeratGram)>0?' · maks '+m.maxBeratGram+' gr':'')+(Number(m.maxQty)>0?' · maks '+m.maxQty+' qty':'')+' · stok '+(Number(m.stok)||0)+' '+kxH(m.satuan||'pcs')+'</div>'+
+        '<div style="display:flex;gap:5px;flex-wrap:wrap">'+chips+'</div></div>';
+    }).join('')||'<span style="color:#FFB547">Belum ada kemasan terdaftar</span>';
+    return '<tr><td><b>'+POS_KEMASAN_LABEL[k]+'</b></td><td>'+(k==='baku'?'Luar Kota &amp; Export':'Dalam Kota')+'</td><td>'+isi+'</td>'+
+      '<td><button class="btn sm primary" type="button" onclick=\'openKemasanEditor("", '+esc(k)+')\'>＋ Tambah</button></td></tr>';
+  }).join('');
+  el.innerHTML='<div class="tbl-wrap"><table><thead><tr><th>Pilihan POS</th><th>Jenis pengiriman</th><th>Kemasan yang akan dipakai WMS &amp; bahan penyertanya</th><th>Aksi</th></tr></thead><tbody>'+baris+'</tbody></table></div>';
+}
+
+/* ---------- Modal Tambah / Edit Kemasan + Bahan Penyerta ---------- */
+function kxOpsiBahan(selectedId){
+  return '<option value="">-- Pilih bahan dari stok --</option><option value="__new"'+(selectedId==='__new'?' selected':'')+'>＋ Bahan baru…</option>'+
+    daftarStokPendukungModel().map(function(m){return '<option value="'+kxH(m.id)+'"'+(m.id===selectedId?' selected':'')+'>'+kxH(m.nama)+' (stok '+(Number(m.stok)||0)+' '+kxH(m.satuan||'pcs')+')</option>';}).join('');
+}
+function kxModeDefault(jenis){ return jenis==='lakban'?'lakban':((jenis==='bubble_wrap'||jenis==='wrapping_box')?'bubble_wrap':'per_paket'); }
+function kxTambahPenyerta(jenisBaru, data){
+  var wrap=document.getElementById('kx-rows'); if(!wrap) return;
+  var row=document.createElement('div'); row.className='kx-row';
+  row.style.cssText='border:1px solid #394150;border-radius:8px;padding:10px;margin:10px 0';
+  var jenisOpts=JENIS_PENYERTA.map(function(j){return '<option value="'+j[0]+'">'+j[1]+'</option>';}).join('');
+  var existing=data&&data.materialId; var isNew=!existing;
+  row.innerHTML='<div class="form-row three">'+
+    '<div class="fld"><label>Bahan penyerta</label><select class="kx-sel">'+kxOpsiBahan(isNew?'__new':existing)+'</select></div>'+
+    '<div class="fld"><label>Metode hitung</label><select class="kx-mode"><option value="per_paket">Tetap / paket</option><option value="bubble_wrap">Luas permukaan (bubble / wrapping)</option><option value="lakban">Keliling (lakban)</option></select></div>'+
+    '<div class="fld"><label>Qty / paket</label><input class="kx-qty" type="number" min="0" step="0.01" value="1"></div></div>'+
+    '<div class="form-row three"><div class="fld"><label>Lebar roll (cm)</label><input class="kx-roll" type="number" min="0" step="0.1" value="0"></div><div></div><div style="display:flex;align-items:flex-end"><button class="btn sm danger kx-del" type="button">Hapus baris</button></div></div>'+
+    '<div class="kx-new" style="margin-top:8px;padding-top:8px;border-top:1px dashed #394150">'+
+      '<div class="hint-txt" style="margin-top:0">Bahan baru — akan dibuat sebagai item stok tersendiri.</div>'+
+      '<div class="form-row three"><div class="fld"><label>Nama bahan *</label><input class="kx-n-nama" placeholder="Contoh: Bubble wrap roll 50 cm"></div>'+
+      '<div class="fld"><label>Jenis</label><select class="kx-n-jenis">'+jenisOpts+'</select></div>'+
+      '<div class="fld"><label>Satuan stok</label><select class="kx-n-satuan"><option>meter</option><option>pcs</option><option>roll</option><option>lembar</option><option>pak</option></select></div></div>'+
+      '<div class="form-row three"><div class="fld"><label>Stok awal</label><input class="kx-n-stok" type="number" min="0" step="0.01" value="0"></div>'+
+      '<div class="fld"><label>Stok minimum</label><input class="kx-n-min" type="number" min="0" step="0.01" value="0"></div>'+
+      '<div class="fld"><label>Lokasi stok</label><input class="kx-n-lokasi" placeholder="Opsional"></div></div></div>';
+  var sel=row.querySelector('.kx-sel'), mode=row.querySelector('.kx-mode'), nn=row.querySelector('.kx-new'), nj=row.querySelector('.kx-n-jenis'), nsat=row.querySelector('.kx-n-satuan'), roll=row.querySelector('.kx-roll');
+  function sync(){
+    var isN=sel.value==='__new'; nn.style.display=isN?'block':'none';
+    if(sel.value && !isN){ var m=(STATE.packagingMaterials||[]).find(function(x){return x.id===sel.value;}); if(m && !data){ mode.value=kxModeDefault(m.jenis); if(Number(m.lebarRollCm)>0) roll.value=m.lebarRollCm; } }
+  }
+  sel.onchange=sync;
+  nj.onchange=function(){ mode.value=kxModeDefault(nj.value); if(nj.value==='lakban') nsat.value='meter'; };
+  row.querySelector('.kx-del').onclick=function(){ row.remove(); };
+  if(data){ mode.value=data.metodeHitung||'per_paket'; row.querySelector('.kx-qty').value=Number(data.qtyPerPackage)||1; roll.value=Number(data.lebarRollCm)||0; }
+  else if(jenisBaru){
+    sel.value='__new'; nj.value=jenisBaru; mode.value=kxModeDefault(jenisBaru); nsat.value=(jenisBaru==='bubble_wrap'||jenisBaru==='wrapping_box'||jenisBaru==='lakban')?'meter':'pcs';
+    if(jenisBaru==='bubble_wrap'||jenisBaru==='wrapping_box') roll.value=50;
+    row.querySelector('.kx-n-nama').value=(JENIS_PENYERTA.find(function(j){return j[0]===jenisBaru;})||['',''])[1];
+  } else { sel.value='__new'; }
+  sync(); wrap.appendChild(row);
+}
+function openKemasanEditor(id, posKode){
+  var m=id?(STATE.packagingMaterials||[]).find(function(x){return x.id===id;}):null;
+  document.getElementById('kx-id').value=m?m.id:'';
+  document.getElementById('kx-judul').textContent=m?('✏️ Edit Kemasan — '+m.nama):'＋ Tambah Kemasan';
+  var set=function(k,v){document.getElementById('kx-'+k).value=(v==null?'':v);};
+  set('nama',m?m.nama:''); set('jenis',m?m.jenis:(posKode&&POS_KEMASAN_JENIS[posKode]?POS_KEMASAN_JENIS[posKode]:'dus'));
+  set('satuan',m?(m.satuan||'pcs'):'pcs'); set('pos',m?(m.untukPOS||''):(posKode||''));
+  set('p',m?m.panjangDalamCm:''); set('l',m?m.lebarDalamCm:''); set('t',m?m.tinggiDalamCm:'');
+  set('tare',m?(m.beratKosongGram||0):0); set('maxberat',m?m.maxBeratGram:''); set('maxqty',m?m.maxQty:'');
+  set('stok',0); set('min',m?(m.stokMinimum||0):0); set('lokasi',m?(m.lokasiPenyimpanan||''):'');
+  document.getElementById('kx-stok-wrap').style.display=m?'none':'';
+  document.getElementById('kx-nonaktif').style.display=m?'':'none';
+  var rows=document.getElementById('kx-rows'); rows.innerHTML='';
+  if(m) (Array.isArray(m.supportingMaterials)?m.supportingMaterials:[]).forEach(function(r){ kxTambahPenyerta('',r); });
+  openModal('modal-kemasan-edit');
+}
+async function kxSimpan(){
+  var btn=document.getElementById('kx-simpan');
+  var id=document.getElementById('kx-id').value, g=function(k){return document.getElementById('kx-'+k).value;};
+  var nama=g('nama').trim(); if(!nama){toast('Nama kemasan wajib diisi.','err');return;}
+  if(!window._wmsFirebaseReady||typeof window.wmsAddPackagingMaterial!=='function'){toast('Koneksi database belum siap. Tunggu indikator Sync.','err');return;}
+  var petugas=currentSession?currentSession.nama:'-';
+  var rows=Array.from(document.querySelectorAll('#kx-rows .kx-row'));
+  // validasi dulu sebelum menulis apa pun
+  for(var r of rows){
+    var sv=r.querySelector('.kx-sel').value;
+    if(!sv){toast('Pilih bahan pada setiap baris penyerta (atau hapus barisnya).','err');return;}
+    if(sv==='__new' && !r.querySelector('.kx-n-nama').value.trim()){toast('Nama bahan baru wajib diisi.','err');r.querySelector('.kx-n-nama').focus();return;}
+    var q=Number(r.querySelector('.kx-qty').value), md=r.querySelector('.kx-mode').value;
+    if(md==='per_paket' && !(q>0)){toast('Qty per paket harus lebih dari 0.','err');return;}
+  }
+  btn.disabled=true; btn.textContent='Menyimpan...';
+  try{
+    var recipe=[];
+    for(var r2 of rows){
+      var sv2=r2.querySelector('.kx-sel').value, mid=sv2, nmBahan='', sat='pcs';
+      if(sv2==='__new'){
+        var jn=r2.querySelector('.kx-n-jenis').value, rl=Number(r2.querySelector('.kx-roll').value)||0;
+        nmBahan=r2.querySelector('.kx-n-nama').value.trim(); sat=r2.querySelector('.kx-n-satuan').value;
+        mid=await window.wmsAddPackagingMaterial({nama:nmBahan,jenis:jn,satuan:sat,stok:Number(r2.querySelector('.kx-n-stok').value)||0,
+          stokMinimum:Number(r2.querySelector('.kx-n-min').value)||0,lokasiPenyimpanan:r2.querySelector('.kx-n-lokasi').value.trim(),lebarRollCm:rl},petugas);
+      } else {
+        var mm=(STATE.packagingMaterials||[]).find(function(x){return x.id===sv2;}); nmBahan=mm?mm.nama:''; sat=mm?(mm.satuan||'pcs'):'pcs';
+      }
+      recipe.push({materialId:mid,nama:nmBahan,qtyPerPackage:Number(r2.querySelector('.kx-qty').value)||1,satuan:sat,
+        metodeHitung:r2.querySelector('.kx-mode').value,lebarRollCm:Number(r2.querySelector('.kx-roll').value)||0});
+    }
+    var core={nama:nama,jenis:g('jenis'),satuan:g('satuan'),untukPOS:g('pos'),
+      panjangDalamCm:g('p'),lebarDalamCm:g('l'),tinggiDalamCm:g('t'),beratKosongGram:g('tare'),maxBeratGram:g('maxberat'),maxQty:g('maxqty'),
+      stokMinimum:g('min'),lokasiPenyimpanan:g('lokasi').trim(),
+      needsSupporting:recipe.length>0,supportingMaterials:recipe};
+    if(id){
+      await window.wmsUpdatePackagingMaterial(id,core);
+      toast('Kemasan "'+nama+'" diperbarui.');
+    } else {
+      var nid=await window.wmsAddPackagingMaterial({nama:nama,jenis:core.jenis,satuan:core.satuan,untukPOS:core.untukPOS,stok:Number(g('stok'))||0,
+        stokMinimum:Number(core.stokMinimum)||0,panjangDalamCm:core.panjangDalamCm,lebarDalamCm:core.lebarDalamCm,tinggiDalamCm:core.tinggiDalamCm,
+        maxBeratGram:core.maxBeratGram,beratKosongGram:core.beratKosongGram,maxQty:core.maxQty,lokasiPenyimpanan:core.lokasiPenyimpanan},petugas);
+      if(recipe.length) await window.wmsUpdatePackagingMaterial(nid,{needsSupporting:true,supportingMaterials:recipe});
+      toast('Kemasan "'+nama+'" ditambahkan.');
+    }
+    closeModal('modal-kemasan-edit');
+  }catch(e){
+    console.error('Gagal menyimpan kemasan:',e); toast('Gagal menyimpan: '+(e.message||e),'err');
+  }finally{ btn.disabled=false; btn.textContent='💾 Simpan'; }
+}
+async function kxNonaktifkan(){
+  var id=document.getElementById('kx-id').value; if(!id) return;
+  if(!confirm('Nonaktifkan kemasan ini? Kemasan tidak akan dipilih WMS lagi, tetapi riwayat stok tetap tersimpan.')) return;
+  try{ await window.wmsUpdatePackagingMaterial(id,{aktif:false}); toast('Kemasan dinonaktifkan.'); closeModal('modal-kemasan-edit'); }
+  catch(e){ toast('Gagal: '+(e.message||e),'err'); }
+}
+function renderKemasan(){
+  renderKemasanCoverage();
+  isiPilihanKemasanUtama();
+  var el=document.getElementById('kemasan-stock-table');if(!el)return;
+  var list=STATE.packagingMaterials||[];
+  el.innerHTML='<div class="tbl-wrap"><table><thead><tr><th>Nama</th><th>Jenis</th><th>Stok</th><th>Min.</th><th>Lokasi stok</th><th>Aturan kapasitas (bisa diedit)</th><th>Perubahan stok</th></tr></thead><tbody>'+list.map(function(m){
+    var dims=[m.panjangDalamCm,m.lebarDalamCm,m.tinggiDalamCm].every(function(x){return Number(x)>0;})?[m.panjangDalamCm+'×'+m.lebarDalamCm+'×'+m.tinggiDalamCm+' cm']: '—';
+    var low=Number(m.stok)<Number(m.stokMinimum||0);
+    return '<tr><td><b>'+m.nama+'</b>'+(m.untukPOS?'<div class="mini">🔗 '+(POS_KEMASAN_LABEL[m.untukPOS]||m.untukPOS)+'</div>':'')+'<div style="font-size:11px;color:#6B7280">'+(m.autoUse?'otomatis × '+(m.qtyPerPackage||1)+' / paket':'pemakaian manual')+'</div></td><td>'+m.jenis+'</td><td><b style="color:'+(low?'#FF5252':'#00E59B')+'">'+(Number(m.stok)||0)+' '+(m.satuan||'pcs')+'</b></td><td>'+(m.stokMinimum||0)+'</td><td>'+(m.lokasiPenyimpanan||'Belum ditentukan')+'</td><td><div style="display:grid;grid-template-columns:repeat(3,minmax(54px,1fr));gap:4px;min-width:250px"><input id="km-edit-p-'+m.id+'" type="number" step="0.1" placeholder="P cm" value="'+(m.panjangDalamCm||'')+'"><input id="km-edit-l-'+m.id+'" type="number" step="0.1" placeholder="L cm" value="'+(m.lebarDalamCm||'')+'"><input id="km-edit-t-'+m.id+'" type="number" step="0.1" placeholder="T cm" value="'+(m.tinggiDalamCm||'')+'"><input id="km-edit-berat-'+m.id+'" type="number" placeholder="Maks gr" value="'+(m.maxBeratGram||'')+'"><input id="km-edit-tare-'+m.id+'" type="number" placeholder="Berat kosong gr" value="'+(m.beratKosongGram||0)+'"><input id="km-edit-qty-'+m.id+'" type="number" placeholder="Maks qty" value="'+(m.maxQty||'')+'"><label><input id="km-edit-auto-'+m.id+'" type="checkbox" style="width:auto" '+(m.autoUse?'checked':'')+'>Auto</label><input id="km-edit-qpp-'+m.id+'" type="number" step="0.1" placeholder="Qty/paket" value="'+(m.qtyPerPackage||1)+'"><select id="km-edit-mode-'+m.id+'"><option value="per_paket" '+((m.metodeHitung||'per_paket')==='per_paket'?'selected':'')+'>Tetap/paket</option><option value="bubble_wrap" '+(m.metodeHitung==='bubble_wrap'?'selected':'')+'>Bubble wrap</option><option value="lakban" '+(m.metodeHitung==='lakban'?'selected':'')+'>Lakban</option></select><input id="km-edit-roll-'+m.id+'" type="number" step="0.1" placeholder="Lebar roll cm" value="'+(m.lebarRollCm||'')+'"><input id="km-edit-layer-'+m.id+'" type="number" step="1" placeholder="Lapisan/lilitan" value="'+(m.lapisan||1)+'"><input id="km-edit-waste-'+m.id+'" type="number" step="1" placeholder="Cadangan %" value="'+(m.wastePct||0)+'">'+kemasanPOSSelectHtml(m)+'<button class="btn sm" onclick=\'simpanAturanKemasan('+esc(m.id)+')\'>Simpan aturan</button></div></td><td><div style="display:flex;gap:5px;min-width:190px"><input id="km-delta-'+m.id+'" type="number" step="0.1" placeholder="+/- qty" style="width:82px"><input id="km-alasan-'+m.id+'" placeholder="Alasan" style="width:90px"><button class="btn sm" onclick=\'ubahStokKemasan('+esc(m.id)+')\'>Simpan</button></div></td></tr>';
+  }).join('')+'</tbody></table></div>'+(list.length?'':'<div class="hint-txt">Belum ada bahan kemasan. Daftarkan master di atas terlebih dahulu.</div>');
+}
+function renderKemasanHistory(){
+  var el=document.getElementById('kemasan-history-table');if(!el)return;
+  var list=STATE.packagingMovements||[];
+  el.innerHTML='<div class="tbl-wrap"><table><thead><tr><th>Waktu</th><th>Bahan</th><th>Jenis</th><th>Perubahan</th><th>Saldo</th><th>Referensi</th><th>Petugas</th></tr></thead><tbody>'+list.map(function(m){return '<tr><td>'+fmtTime(m.createdAt)+'</td><td>'+m.nama+'</td><td>'+m.type+'</td><td>'+(m.qty>0?'+':'')+m.qty+'</td><td>'+(m.saldoSetelah==null?'—':m.saldoSetelah)+'</td><td>'+(m.invoiceNo||m.keterangan||'-')+'</td><td>'+(m.petugas||'-')+'</td></tr>';}).join('')+'</tbody></table></div>'+(list.length?'':'<div class="hint-txt">Belum ada riwayat pemakaian atau perubahan stok.</div>');
 }
 
 /* ---------- Setting: Standar Packing per Jenis Pengiriman (fitur BARU) ----------
