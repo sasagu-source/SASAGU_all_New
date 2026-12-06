@@ -729,6 +729,7 @@ code{font-family:var(--font-mono,monospace);font-size:11px;background:var(--surf
   <div class="metrics" id="dash-metrics"></div>
   <div id="dash-alerts"></div>
   <div id="dash-rencana-alerts"></div>
+  <div id="dash-hppgr"></div>
   <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:4px">
     <div class="card">
       <div class="card-head"><span style="font-weight:500;font-size:12px">Pemantauan perencanaan produksi</span></div>
@@ -3269,9 +3270,9 @@ function cetakPP(){
     if(!alasanKurang){alert('Produksi di bawah kapasitas optimal ('+qty+' dari '+kk.kap+' resep). Pilih alasannya dulu.');return;}}
   var tglRencana=today();
   var noDok=genDocNo(r.sku,tglRencana);
-  var hppBahan=calcHPPResep(r.bahan,qty);var bs=biayaStdHitung(r);var hpp=hppBahan+bs.total;
+  var hppBahan=calcHPPResep(r.bahan,qty);var bs=biayaStdHitung(r);var hpp=hppBahan+bs.total;var pg=biayaPerGram(r,qty);
   var rencana={noDok:noDok,sku:r.sku,produk:r.nama,jenis:r.jenis,batch:qty,tglRencana:tglRencana,
-    dibuatPada:new Date().toISOString(), kepala:kepala,alasan:alasan,batasWaktu:batasWaktu,hpp:hpp,hppBahan:hppBahan,biayaTemplate:bs.total,biayaStdKap:bs.kap,biayaStdTahap:bs.per,kurangOptimal:!!kk.kurang,persenKapasitas:kk.kurang?kk.persen:100,alasanKurang:alasanKurang,catatanKurang:catKurang,biayaMenganggur:kk.kurang?Math.round(kk.idle):0,resepIdx:ridx,
+    dibuatPada:new Date().toISOString(), kepala:kepala,alasan:alasan,batasWaktu:batasWaktu,hpp:hpp,hppBahan:hppBahan,biayaTemplate:bs.total,biayaStdKap:bs.kap,biayaStdTahap:bs.per,kurangOptimal:!!kk.kurang,persenKapasitas:kk.kurang?kk.persen:100,alasanKurang:alasanKurang,catatanKurang:catKurang,biayaMenganggur:kk.kurang?Math.round(kk.idle):0,hppPerGramStd:pg?pg.perGramStd:null,hppPerGramRencana:pg?pg.perGram:null,gramRencana:pg?pg.yg*qty:null,resepIdx:ridx,
     resepSnapshot:JSON.parse(JSON.stringify(r)),status:'menunggu'};
   rencanaData.push(rencana);
   rencanaSave();
@@ -13701,9 +13702,9 @@ function biayaKurangInfo(r,qty){var b=biayaStdHitung(r);
   return {kurang:true,kap:b.kap,persen:Math.round(qty/b.kap*100),idle:b.total*(1-qty/b.kap)};}
 function biayaKurangUpdate(){var box=document.getElementById('mk-kurang-box');if(!box)return;
   var ridx=parseInt(document.getElementById('mk-ridx').value),qty=parseInt(document.getElementById('mk-qty').value)||1,r=resepData[ridx];
-  var k=r?biayaKurangInfo(r,qty):{kurang:false};box.style.display=k.kurang?'block':'none';if(!k.kurang)return;
+  var k=r?biayaKurangInfo(r,qty):{kurang:false},g2=r?biayaPerGram(r,qty):null;box.style.display=k.kurang?'block':'none';if(!k.kurang)return;
   document.getElementById('mk-kurang-msg').innerHTML='<strong>Di bawah kapasitas optimal:</strong> '+qty+' dari '+k.kap+' resep ('+k.persen+'%). '+
-    (currentRole==='owner'?'Biaya kapasitas menganggur sekitar <strong>'+fmt(k.idle)+'</strong>. ':'')+'Isi alasannya sebelum rencana disimpan.';}
+    (currentRole==='owner'?'Biaya kapasitas menganggur sekitar <strong>'+fmt(k.idle)+'</strong>. ':'')+(currentRole==='owner'&&g2?'HPP per gram naik dari '+fmt2(g2.perGramStd)+' menjadi <strong>'+fmt2(g2.perGram)+'</strong> (+'+Math.round(g2.naikPct)+'%). ':'')+'Isi alasannya sebelum rencana disimpan.';}
 (function(){var o=window.updateKonversi;window.updateKonversi=function(){o.apply(this,arguments);try{biayaKurangUpdate();}catch(e){}};updateKonversi=window.updateKonversi;
   var ok=window.openKonversi;window.openKonversi=function(){var a=document.getElementById('mk-kurang-alasan'),c=document.getElementById('mk-kurang-cat');if(a)a.value='';if(c)c.value='';return ok.apply(this,arguments);};openKonversi=window.openKonversi;})();
 /* ---- halaman Evaluasi Kinerja (Owner) ---- */
@@ -13730,6 +13731,36 @@ function kinerjaRender(){var h=document.getElementById('kinerja-isi');if(!h)retu
   if(nb&&!document.getElementById('nav-kinerja'))nb.insertAdjacentHTML('afterend','<button class="nav-item" id="nav-kinerja" onclick="goTo(\'kinerja\',this)"'+(currentRole==='owner'?'':' style="display:none"')+'><i class="ti ti-chart-bar" aria-hidden="true"></i>Evaluasi Kinerja</button>');
   if(pb&&!document.getElementById('page-kinerja'))pb.insertAdjacentHTML('afterend','<div class="page" id="page-kinerja"><div id="kinerja-isi"></div></div>');}
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init);else init();})();
+</script>
+<script>
+/* ===== HPP PER GRAM (batch optimal vs produksi di bawah standar) ===== */
+function fmt2(n){return 'Rp '+(Math.round(n*10)/10).toLocaleString('id-ID');}
+function biayaYieldGram(r){var y=parseFloat(r.yield)||0;return r.yieldSat==='kg'?y*1000:r.yieldSat==='gr'?y:0;}
+function biayaPerGram(r,qty){var b=biayaStdHitung(r),yg=biayaYieldGram(r);if(!b.ada||!(yg>0))return null;
+  var b1=calcHPPResep(r.bahan,1),q=(qty==null?b.kap:qty)||1,std=(b1*b.kap+b.total)/(yg*b.kap),cur=(b1*q+b.total)/(yg*q);
+  return {kap:b.kap,yg:yg,gramStd:yg*b.kap,totalStd:b1*b.kap+b.total,perGramStd:std,perGram:cur,naikPct:std>0?(cur/std-1)*100:0};}
+(function(){var o=window.biayaStdCardHtml;window.biayaStdCardHtml=function(r,h){var html=o(r,h),b=biayaStdHitung(r);if(!b.ada)return html;
+  var g=biayaPerGram(r),n=function(v){return Math.round(v).toLocaleString('id-ID')},add;
+  if(!g)add='<div style="font-size:10px;color:var(--text-muted);margin-top:6px">HPP per gram belum bisa dihitung (satuan yield resep ini pcs).</div>';
+  else add='<div style="margin-top:6px;padding:6px 8px;background:var(--brand-light);border-radius:6px"><div style="font-size:10px;color:var(--text-muted)">HPP per gram (batch optimal)</div><div style="font-size:16px;font-weight:500;color:var(--brand-dark)">'+fmt2(g.perGramStd)+'/gr</div><div style="font-size:10px">'+g.kap+' resep × '+n(g.yg)+' gr = '+n(g.gramStd)+' gr produk jadi · '+fmt(g.totalStd)+' ÷ '+n(g.gramStd)+' gr</div></div>';
+  var i=html.lastIndexOf('</div>');return html.slice(0,i)+add+html.slice(i);};biayaStdCardHtml=window.biayaStdCardHtml;})();
+/* ---- panel dashboard Owner: HPP per gram naik ---- */
+function hppGramDashRender(){var el=document.getElementById('dash-hppgr');if(!el)return;
+  if(currentRole!=='owner'){el.innerHTML='';return;}
+  var ym=today().slice(0,7),bl=(window.SgcT2&&window.SgcT2.batchList)||[],rows=[],cnt=0,idle=0;
+  (window.rencanaData||[]).forEach(function(p){if(!p.tglRencana||p.tglRencana.slice(0,7)!==ym||!(p.hppPerGramStd>0))return;
+    var sama=bl.filter(function(x){return x.nomorInduk===p.noDok}),gram=sama.reduce(function(a,x){return a+(parseFloat(x.yieldBersih)||0)},0),
+      done=sama.length>0&&sama.every(function(x){return x.selesai}),akt=done&&gram>0&&p.hpp>0?p.hpp/gram:null;
+    var naikR=p.hppPerGramRencana>p.hppPerGramStd*1.005,naikA=akt!==null&&akt>p.hppPerGramStd*1.05;
+    if(p.kurangOptimal){cnt++;idle+=p.biayaMenganggur||0;}
+    if(naikR||naikA)rows.push({p:p,akt:akt});});
+  var th='style="text-align:right"',h='<div class="card" style="margin-top:12px;border-left:4px solid #E65100"><div class="card-head"><span style="font-weight:500;font-size:12px">Perhatian Owner: HPP per gram bulan ini</span></div><div class="card-body">';
+  if(!rows.length)h+='<div style="font-size:11px;color:var(--green)">Tidak ada produksi bulan ini yang HPP per gramnya di atas standar batch optimal.</div>';
+  else{h+='<div style="font-size:11px;margin-bottom:8px">'+cnt+' rencana di bawah kapasitas optimal, biaya kapasitas menganggur '+fmt(idle)+'.</div><div style="overflow-x:auto"><table style="width:100%;font-size:11px"><thead><tr><th align="left">Produk</th><th '+th+'>Resep</th><th '+th+'>Standar /gr</th><th '+th+'>Rencana /gr</th><th '+th+'>Aktual /gr</th><th align="left">Alasan</th></tr></thead><tbody>'+
+    rows.slice(-8).reverse().map(function(x){var p=x.p,a=x.akt;return '<tr><td>'+escHtml(p.produk||'')+'<br><code style="font-size:10px">'+escHtml(p.noDok)+'</code></td><td '+th+'>'+p.batch+' / '+(p.biayaStdKap||'-')+'</td><td '+th+'>'+fmt2(p.hppPerGramStd)+'</td><td '+th+'>'+fmt2(p.hppPerGramRencana)+' <span style="color:#C62828">(+'+Math.round((p.hppPerGramRencana/p.hppPerGramStd-1)*100)+'%)</span></td><td '+th+'>'+(a===null?'-':fmt2(a)+(a>p.hppPerGramStd*1.05?' <span style="color:#C62828">(+'+Math.round((a/p.hppPerGramStd-1)*100)+'%)</span>':''))+'</td><td>'+escHtml(p.alasanKurang||'-')+'</td></tr>';}).join('')+'</tbody></table></div>'+
+    '<div style="font-size:10px;color:var(--text-muted);margin-top:8px">Kalau HPP per gram yang naik berulang pada produk yang sama, itu tanda untuk meninjau harga jual, jumlah minimum produksi, atau menggabungkan pesanan. Kolom aktual muncul setelah semua batch oven rencana itu selesai.</div>';}
+  el.innerHTML=h+'</div></div>';}
+(function(){var o=window.renderDash;window.renderDash=function(){var r=o.apply(this,arguments);try{hppGramDashRender();}catch(e){}return r;};renderDash=window.renderDash;})();
 </script>
 </body>
 </html>
