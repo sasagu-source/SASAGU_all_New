@@ -75,87 +75,56 @@
   // ini, label gudang selalu tampil "Data penerima belum terkirim dari POS".
   // Sekarang customerId (id di collection 'customers' milik POS, sama yang
   // dipilih kasir di #cart-customer) WAJIB dikirim tiap checkout.
-  window.posSyncOutboundToWMS = async function(invoiceNo, items, kasir, tipePacking, customerId, pengiriman, penerimaOverride){
-    // items = [{sku, nama, qty}, ...]
-    const itemsWms = (items||[]).filter(it=>it && it.sku).map(it=>({ sku: it.sku, nama: it.nama, qty: Number(it.qty)||0 }));
-    if(itemsWms.length===0) return null; // tidak ada item dengan SKU valid, tidak ada yang bisa direservasi di WMS
-    // customerDetail: FIX — sebelumnya cuma customerId (ID referensi) yang
-    // dikirim ke WMS, bukan data customer-nya sendiri. WMS baru bisa dapat
-    // nama/alamat/hp Penerima KALAU proses resolveCustomer(customerId) di sisi
-    // WMS berhasil (butuh collection 'customers' POS ini tersinkron & ID-nya
-    // cocok). Supaya data Penerima di Label Pengiriman & Resi Outbond SELALU
-    // ada — persis sesuai data customer yang dipilih/diisi kasir di form
-    // Customer POS (#cart-customer) — detailnya sekarang ikut dikirim sebagai
-    // snapshot, tidak cuma ID-nya.
-    const _cust = (customerId && typeof window.getCustomer==='function') ? window.getCustomer(customerId) : null;
-    // Titip jual: data penerima dikirim LANGSUNG dari surat jalan (tidak bergantung pada lookup customer).
-    const customerDetail = penerimaOverride ? {
-      nama: penerimaOverride.nama||'', toko: penerimaOverride.toko||'Smesco Jakarta', pic: penerimaOverride.pic||'', hp: penerimaOverride.hp||'',
-      email: '', alamat: penerimaOverride.alamat||'', tipe: 'umum'
-    } : _cust ? {
-      nama: _cust.nama||'', toko: _cust.toko||'', hp: _cust.hp||'',
-      email: _cust.email||'', alamat: _cust.alamat||'', tipe: _cust.tipe||''
-    } : null;
-    let _hasil=null;
-    try{
-      await runTransaction(db, async (tx)=>{
-        const stockRefs = itemsWms.map(it => doc(STOK_WMS_COL, it.sku));
-        const stockSnaps = [];
-        for(const ref of stockRefs) stockSnaps.push(await tx.get(ref));
-
-        // Baca counter No. Outbond DALAM transaction yang sama (read-before-
-        // write), sama pola dengan firebaseGetNextInvoiceSeq/PoSeq di atas.
-        const counterSnap = await tx.get(OUTBOND_COUNTER_DOC);
-
-        for(let i=0;i<itemsWms.length;i++){
-          const it = itemsWms[i];
-          const cur = stockSnaps[i].exists() ? stockSnaps[i].data() : { stokFisik:0, stokReserved:0 };
-          tx.set(stockRefs[i], {
-            sku: it.sku, nama: it.nama,
-            stokFisik: cur.stokFisik||0,
-            stokReserved: (cur.stokReserved||0) + it.qty,
-            updatedAt: new Date().toISOString()
-          }, { merge:true });
-        }
-
-        // Generate noOutbond: format ddmmyySSnnnn (12 karakter, JAUH lebih
-        // pendek dari format lama SGU-OUT-YYYYMM-NNNN). dd/mm/yy = tanggal
-        // dibuat, SS = kode tetap Sasagu (pola sama dengan simbol 'S' di
-        // nomor nota POS — lihat generateNomor di atas), nnnn = urutan
-        // 4-digit yang RESET ke 0001 tiap ganti BULAN (bukan tiap ganti
-        // hari — dd cuma tampilan tanggal, bukan bagian dari reset counter,
-        // makanya penanda bulan/reset counter tetap pakai 'ym' yg sudah ada).
-        const now = new Date();
-        const ym = String(now.getFullYear()) + String(now.getMonth()+1).padStart(2,'0');
-        const curCounter = counterSnap.exists() ? counterSnap.data() : {};
-        const seq = (curCounter.ym === ym) ? (Number(curCounter.seq)||0) + 1 : 1;
-        const dd = String(now.getDate()).padStart(2,'0');
-        const mm = String(now.getMonth()+1).padStart(2,'0');
-        const yy = String(now.getFullYear()).slice(-2);
-        const noOutbond = dd + mm + yy + 'SS' + String(seq).padStart(4,'0');
-        tx.set(OUTBOND_COUNTER_DOC, { ym, seq }, { merge:true });
-
-        const outRef = doc(OUTBOUND_QUEUE_COL);
-        _hasil = { id: outRef.id, noOutbond };
-        tx.set(outRef, {
-          invoiceNo, items: itemsWms, kasir: kasir||'', tipePacking: tipePacking||'dalam_kota',
-          // FITUR BARU — Pengiriman & kemasan yang dipilih kasir (snapshot ikut
-          // tersimpan di Firestore: outbound_queue/{id}.pengiriman). Untuk Dalam
-          // Kota berisi kemasan pilihan kasir (paper_bag / plastik_pex / dus_polos),
-          // untuk Luar Kota & Export berisi template baku (templateBaku:true).
-          pengiriman: pengiriman || { jenis: tipePacking||'dalam_kota', kemasan:'', kemasanLabel:'', templateBaku:false },
-          status:'pending', createdAt: new Date().toISOString(),
-          noOutbond, customerId: customerId || null, customerDetail
+  const OUTBOUND_LOCAL_QUEUE_KEY = 'pos_wms_outbound_queue_v1';
+  let _outboundFlushTimer = null;
+  function _readOutboundQueue(){ try{ const v=JSON.parse(localStorage.getItem(OUTBOUND_LOCAL_QUEUE_KEY)||'[]'); return Array.isArray(v)?v:[]; }catch(e){ return []; } }
+  function _writeOutboundQueue(q){ try{ localStorage.setItem(OUTBOUND_LOCAL_QUEUE_KEY,JSON.stringify(q)); }catch(e){ console.error('Antrean outbound tidak dapat disimpan lokal:',e); } }
+  function _outboundDocId(invoiceNo){ return 'pos_'+encodeURIComponent(String(invoiceNo||'')).replace(/%/g,'_'); }
+  async function _flushOutboundQueue(targetDocId){
+    if(!navigator.onLine) return null;
+    const queue=_readOutboundQueue();
+    let targetResult=null;
+    for(const job of queue){
+      try{
+        const outRef=doc(OUTBOUND_QUEUE_COL,job.docId);
+        const txResult=await runTransaction(db,async tx=>{
+          const existing=await tx.get(outRef); if(existing.exists()) return {noOutbond:existing.data().noOutbond||null};
+          const stockRefs=job.payload.items.map(it=>doc(STOK_WMS_COL,it.sku)); const stockSnaps=[];
+          for(const ref of stockRefs) stockSnaps.push(await tx.get(ref));
+          const counterSnap=await tx.get(OUTBOND_COUNTER_DOC);
+          for(let i=0;i<job.payload.items.length;i++){
+            const it=job.payload.items[i],cur=stockSnaps[i].exists()?stockSnaps[i].data():{stokFisik:0,stokReserved:0};
+            tx.set(stockRefs[i],{sku:it.sku,nama:it.nama,stokFisik:cur.stokFisik||0,stokReserved:(cur.stokReserved||0)+it.qty,updatedAt:new Date().toISOString()},{merge:true});
+          }
+          const now=new Date(),ym=String(now.getFullYear())+String(now.getMonth()+1).padStart(2,'0'),cur=counterSnap.exists()?counterSnap.data():{};
+          const seq=cur.ym===ym?(Number(cur.seq)||0)+1:1;
+          const noOutbond=String(now.getDate()).padStart(2,'0')+String(now.getMonth()+1).padStart(2,'0')+String(now.getFullYear()).slice(-2)+'SS'+String(seq).padStart(4,'0');
+          tx.set(OUTBOND_COUNTER_DOC,{ym,seq},{merge:true});
+          tx.set(outRef,{...job.payload, noOutbond,status:'pending'});
+          return {noOutbond};
         });
-      });
-    } catch(err){
-      // Sengaja tidak menggagalkan checkout kalau ini error (barang sudah
-      // terlanjur terjual di kasir) — cukup catat di console supaya bisa
-      // dicek nanti, biar kasir tidak kejebak transaksi macet gara-gara WMS.
-      console.warn('Gagal sinkron outbound ke WMS:', err);
-      return null;
+        _writeOutboundQueue(_readOutboundQueue().filter(x=>x.docId!==job.docId));
+        if(job.docId===targetDocId) targetResult={id:job.docId,noOutbond:txResult&&txResult.noOutbond||null,queued:false};
+      }catch(err){ console.warn('Antrean outbound masih menunggu sinkronisasi:',job.invoiceNo,err); _scheduleOutboundRetry(); break; }
     }
-    return _hasil;
+    return targetResult;
+  }
+  function _scheduleOutboundRetry(){ clearTimeout(_outboundFlushTimer); _outboundFlushTimer=setTimeout(_flushOutboundQueue,5000); }
+  window.addEventListener('online',_flushOutboundQueue);
+  setTimeout(_flushOutboundQueue,1500); // pulihkan antrean tersimpan saat POS dibuka kembali
+  window.posSyncOutboundToWMS=async function(invoiceNo,items,kasir,tipePacking,customerId,pengiriman,penerimaOverride){
+    const itemsWms=(items||[]).filter(it=>it&&it.sku).map(it=>({sku:it.sku,nama:it.nama,qty:Number(it.qty)||0}));
+    if(itemsWms.length===0) return null;
+    const _cust=(customerId&&typeof window.getCustomer==='function')?window.getCustomer(customerId):null;
+    const customerDetail=penerimaOverride?{nama:penerimaOverride.nama||'',toko:penerimaOverride.toko||'Smesco Jakarta',pic:penerimaOverride.pic||'',hp:penerimaOverride.hp||'',email:'',alamat:penerimaOverride.alamat||'',tipe:'umum'}:_cust?{nama:_cust.nama||'',toko:_cust.toko||'',hp:_cust.hp||'',email:_cust.email||'',alamat:_cust.alamat||'',tipe:_cust.tipe||''}:null;
+    const docId=_outboundDocId(invoiceNo),queue=_readOutboundQueue();
+    if(!queue.some(x=>x.docId===docId)){
+      queue.push({docId,invoiceNo,payload:{invoiceNo,items:itemsWms,kasir:kasir||'',tipePacking:tipePacking||'dalam_kota',pengiriman:pengiriman||{jenis:tipePacking||'dalam_kota',kemasan:'',kemasanLabel:'',templateBaku:false},customerId:customerId||null,customerDetail,createdAt:new Date().toISOString()}});
+      _writeOutboundQueue(queue);
+    }
+    if(navigator.onLine){ const sent=await _flushOutboundQueue(docId); return sent||{id:docId,queued:true}; }
+    _scheduleOutboundRetry();
+    return {id:docId,queued:true};
   };
 
   // ── Bagian B: nomor Surat Jalan Konsinyasi (reset tiap bulan) ──
@@ -225,49 +194,57 @@
   // transaksi berbeda di saat bersamaan tanpa saling menimpa punya orang lain.
   const _lastSynced = {};
   COLLECTIONS.forEach(c=>{ _lastSynced[c] = {}; });
-  let _settingsSynced = null;
+  const PENDING_DELETE_KEY='pos_pending_deletes_v1';
+  const _pendingDeletes={}; COLLECTIONS.forEach(c=>{_pendingDeletes[c]=new Set();});
+  try{const savedDeletes=JSON.parse(localStorage.getItem(PENDING_DELETE_KEY)||'{}');COLLECTIONS.forEach(c=>{_pendingDeletes[c]=new Set(Array.isArray(savedDeletes[c])?savedDeletes[c]:[]);});}catch(e){}
+  function _persistPendingDeletes(){const o={};COLLECTIONS.forEach(c=>{o[c]=Array.from(_pendingDeletes[c]);});try{localStorage.setItem(PENDING_DELETE_KEY,JSON.stringify(o));}catch(e){}}
+  let _settingsSynced = null, _lastLocalSnapshot=null;
   const LOCAL_CACHE_KEY = 'pos_baru_cache_v1';
 
-  async function _syncCollection(colName, arr){
-    const prevMap = _lastSynced[colName] || {};
-    const nextMap = {};
-    const writes = [];
-    (arr||[]).forEach(rec=>{
-      if(!rec || rec.id==null) return; // record tanpa id tidak valid, dilewati
-      const idStr = String(rec.id);
-      const str = JSON.stringify(rec);
-      nextMap[idStr] = str;
-      if(prevMap[idStr] !== str) writes.push(setDoc(doc(db, colName, idStr), rec));
-    });
-    Object.keys(prevMap).forEach(oldId=>{
-      if(!(oldId in nextMap)) writes.push(deleteDoc(doc(db, colName, oldId)));
-    });
-    if(writes.length) await Promise.all(writes);
-    _lastSynced[colName] = nextMap;
+  async function _syncCollection(colName,arr){
+    const prevMap=_lastSynced[colName]||{},nextMap={};
+    for(const rec of (arr||[])){
+      if(!rec||rec.id==null) continue;
+      const idStr=String(rec.id),str=JSON.stringify(rec); nextMap[idStr]=str;
+      if(prevMap[idStr]!==str){ await setDoc(doc(db,colName,idStr),rec); _lastSynced[colName][idStr]=str; }
+    }
+    for(const oldId of Array.from(_pendingDeletes[colName])){
+      if(!(oldId in nextMap)){
+        await deleteDoc(doc(db,colName,oldId)); delete _lastSynced[colName][oldId];
+        _pendingDeletes[colName].delete(oldId); _persistPendingDeletes();
+      }else{_pendingDeletes[colName].delete(oldId);_persistPendingDeletes();}
+    }
   }
-
-  // ── Simpan ke Firestore (debounced 800ms, per-record) ──
-  let _saveTimer = null;
-  window.firebaseSaveDB = function(dbObj){
-    clearTimeout(_saveTimer);
-    _saveTimer = setTimeout(async ()=>{
+  let _saveTimer=null,_saveRetryTimer=null,_saveRetryDelay=3000,_latestSaveSnapshot=null;
+  window.firebaseSaveDB=function(dbObj){
+    if(_lastLocalSnapshot){
+      COLLECTIONS.forEach(col=>{
+        const before=new Set((_lastLocalSnapshot[col]||[]).filter(x=>x&&x.id!=null).map(x=>String(x.id)));
+        const after=new Set(((dbObj||{})[col]||[]).filter(x=>x&&x.id!=null).map(x=>String(x.id)));
+        before.forEach(id=>{if(!after.has(id))_pendingDeletes[col].add(id);});
+        after.forEach(id=>_pendingDeletes[col].delete(id));
+      });
+      _persistPendingDeletes();
+    }
+    _lastLocalSnapshot=JSON.parse(JSON.stringify(dbObj||{}));
+    try{localStorage.setItem(LOCAL_CACHE_KEY,JSON.stringify(dbObj));}catch(e){console.error('Gagal menyimpan cache POS:',e);}
+    _latestSaveSnapshot=JSON.parse(JSON.stringify(dbObj||{})); clearTimeout(_saveTimer);
+    _saveTimer=setTimeout(async()=>{
+      const snapshot=_latestSaveSnapshot; if(!snapshot) return;
       try{
-        setSyncStatus('⏳ Menyimpan...','#B45309');
-        const settingsStr = JSON.stringify(dbObj.settings||{});
-        if(settingsStr !== _settingsSynced){
-          await setDoc(SETTINGS_DOC, dbObj.settings||{});
-          _settingsSynced = settingsStr;
-        }
-        for(const colName of COLLECTIONS){ await _syncCollection(colName, dbObj[colName]); }
-        try{ localStorage.setItem(LOCAL_CACHE_KEY, JSON.stringify(dbObj)); }catch(e){}
-        setSyncStatus('✅ Tersimpan','#1D9E75');
-      } catch(err){
-        console.error('Firebase save error:', err);
-        setSyncStatus('⚠️ Offline — data lokal','#E24B4A');
-        try{ localStorage.setItem(LOCAL_CACHE_KEY, JSON.stringify(dbObj)); }catch(e){}
+        setSyncStatus('⏳ Menyimpan ke cloud...','#B45309');
+        const settingsStr=JSON.stringify(snapshot.settings||{});
+        if(settingsStr!==_settingsSynced){await setDoc(SETTINGS_DOC,snapshot.settings||{});_settingsSynced=settingsStr;}
+        for(const colName of COLLECTIONS) await _syncCollection(colName,snapshot[colName]);
+        _saveRetryDelay=3000; setSyncStatus('✅ Tersimpan ke cloud','#1D9E75');
+      }catch(err){
+        console.error('Firebase save error:',err); setSyncStatus('⚠️ Tersimpan lokal — menunggu koneksi','#E24B4A');
+        clearTimeout(_saveRetryTimer); _saveRetryTimer=setTimeout(()=>{if(navigator.onLine&&_latestSaveSnapshot)window.firebaseSaveDB(_latestSaveSnapshot);},_saveRetryDelay);
+        _saveRetryDelay=Math.min(_saveRetryDelay*2,60000);
       }
-    }, 800);
+    },500);
   };
+  window.addEventListener('online',()=>{if(_latestSaveSnapshot)window.firebaseSaveDB(_latestSaveSnapshot);});
 
   // ── Load dari Firestore saat pertama buka: ambil tiap collection secara
   // terpisah, lalu susun ulang jadi bentuk objek DB yang sama persis seperti
@@ -294,18 +271,21 @@
         const local = localStorage.getItem(LOCAL_CACHE_KEY);
         if(local){
           setSyncStatus('✅ Data lokal dimuat (belum tersinkron ke cloud)','#1D9E75');
-          return JSON.parse(local);
+          const localObj=JSON.parse(local); _lastLocalSnapshot=JSON.parse(JSON.stringify(localObj)); _latestSaveSnapshot=JSON.parse(JSON.stringify(localObj)); window._posLoadedLocalFallback=true;
+          return localObj;
         }
         setSyncStatus('✅ Database baru','#1D9E75');
         return null;
       }
       setSyncStatus('✅ Data dimuat','#1D9E75');
+      _lastLocalSnapshot=JSON.parse(JSON.stringify(dbObj)); _latestSaveSnapshot=JSON.parse(JSON.stringify(dbObj));
       return dbObj;
     } catch(err){
       console.error('Firebase load error:', err);
       setSyncStatus('⚠️ Offline — pakai data lokal','#E24B4A');
       const local = localStorage.getItem(LOCAL_CACHE_KEY);
-      return local ? JSON.parse(local) : null;
+      if(local){const localObj=JSON.parse(local);_lastLocalSnapshot=JSON.parse(JSON.stringify(localObj));_latestSaveSnapshot=JSON.parse(JSON.stringify(localObj));return localObj;}
+      return null;
     }
   };
 
@@ -317,11 +297,24 @@
     COLLECTIONS.forEach(colName=>{
       try{
         onSnapshot(collection(db, colName), (snap)=>{
-          if(snap.metadata.hasPendingWrites) return; // abaikan gema dari tulisan sendiri
-          const arr = []; const map = {};
-          snap.forEach(d=>{ const data=d.data(); arr.push(data); map[d.id]=JSON.stringify(data); });
-          _lastSynced[colName] = map;
-          if(typeof onUpdateCallback === 'function') onUpdateCallback({ [colName]: arr });
+          // Jangan abaikan seluruh snapshot hanya karena ada pending write;
+          // snapshot bisa sekaligus membawa perubahan remote dari device lain.
+          const arr=[]; const map={};
+          snap.forEach(d=>{const data=d.data();arr.push(data);map[d.id]=JSON.stringify(data);});
+          const localDB=window.posGetDB?window.posGetDB():null;
+          if(localDB&&Array.isArray(localDB[colName])){
+            const localMap=new Map(localDB[colName].filter(x=>x&&x.id!=null).map(x=>[String(x.id),x]));
+            const merged=arr.filter(remote=>!_pendingDeletes[colName].has(String(remote.id))).map(remote=>{const id=String(remote.id),local=localMap.get(id);localMap.delete(id);const prior=(_lastSynced[colName]||{})[id];return local&&(prior===undefined||JSON.stringify(local)!==prior)?local:remote;});
+            merged.push(...Array.from(localMap.entries()).filter(([id])=>!_pendingDeletes[colName].has(id)).map(([,rec])=>rec));
+            localDB[colName]=merged;
+            if(!_lastLocalSnapshot) _lastLocalSnapshot={};
+            _lastLocalSnapshot[colName]=JSON.parse(JSON.stringify(merged));
+            if(!_latestSaveSnapshot) _latestSaveSnapshot={};
+            _latestSaveSnapshot[colName]=JSON.parse(JSON.stringify(merged));
+          }
+          _lastSynced[colName]=map;
+          if(typeof onUpdateCallback==='function')onUpdateCallback({[colName]:localDB&&Array.isArray(localDB[colName])?localDB[colName]:arr});
+          if(localDB&&_pendingDeletes[colName].size&&navigator.onLine){setTimeout(()=>window.firebaseSaveDB(localDB),0);}
         }, (err)=>{
           console.warn('Firestore listener error ('+colName+'):', err);
           setSyncStatus('⚠️ Listener offline','#E24B4A');
@@ -1658,6 +1651,7 @@ ${extraCss||''}
    DATABASE & CORE UTILITIES
 ===================================================================== */
 let DB = { suppliers:[], produk:[], transaksi:[], retur:[], customers:[], _noCounter:0 };
+window.posGetDB = ()=>DB;
 let cart = [];
 let cartMode = 'tunai'; // 'tunai' | 'kredit'
 let editProdukId = null;
@@ -1887,17 +1881,9 @@ function _migrasiDB(){
 let _dbReady = false;
 
 function saveDB(){
-  if(!_dbReady){
-    console.warn('[saveDB] Dilewati: data cloud belum selesai dimuat, mencegah risiko menimpa data asli.');
-    return;
-  }
-  // Simpan ke Firebase (primary) dan localStorage (cache/backup)
-  if(typeof window.firebaseSaveDB === 'function'){
-    window.firebaseSaveDB(DB);
-  } else {
-    // Firebase belum siap → simpan lokal dulu
-    try{ localStorage.setItem('pos_baru_cache_v1', JSON.stringify(DB)); }catch(e){}
-  }
+  try{localStorage.setItem('pos_baru_cache_v1',JSON.stringify(DB));}catch(e){console.error('Gagal menyimpan cache lokal POS:',e);}
+  if(!_dbReady){console.warn('[saveDB] Cache lokal tersimpan; sinkronisasi cloud menunggu data awal siap.');return;}
+  if(typeof window.firebaseSaveDB==='function') window.firebaseSaveDB(DB);
 }
 
 // ── Inisialisasi async dengan Firebase ──
@@ -2051,6 +2037,7 @@ async function initPOSWithFirebase(){
 
   // Baru sekarang aman untuk mengizinkan saveDB() menulis ke Firestore.
   _dbReady = true;
+  if(window._posLoadedLocalFallback){window._posLoadedLocalFallback=false;saveDB();}
 }
 
 // ── Catatan: loadDB() & initPOSWithFirebase() sekarang dipanggil setelah
@@ -2375,6 +2362,7 @@ function _stopPantau(id){ const u=_tjWatch[id]; if(typeof u==='function'){ try{u
 function terapkanStatusWMS(id,o){
   const sj=(DB.titip_jual||[]).find(x=>x.id===id); if(!sj) return;
   let berubah=false;
+  if(o.noOutbond && sj.noOutbond!==o.noOutbond){sj.noOutbond=o.noOutbond;berubah=true;}
   if(sj.wmsStatus!==o.status){ sj.wmsStatus=o.status; berubah=true; }
   if(o.status==='done'&&sj.status!=='dikirim'){
     sj.items.forEach(it=>{
