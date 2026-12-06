@@ -74,7 +74,7 @@
   // ini, label gudang selalu tampil "Data penerima belum terkirim dari POS".
   // Sekarang customerId (id di collection 'customers' milik POS, sama yang
   // dipilih kasir di #cart-customer) WAJIB dikirim tiap checkout.
-  window.posSyncOutboundToWMS = async function(invoiceNo, items, kasir, tipePacking, customerId){
+  window.posSyncOutboundToWMS = async function(invoiceNo, items, kasir, tipePacking, customerId, pengiriman){
     // items = [{sku, nama, qty}, ...]
     const itemsWms = (items||[]).filter(it=>it && it.sku).map(it=>({ sku: it.sku, nama: it.nama, qty: Number(it.qty)||0 }));
     if(itemsWms.length===0) return; // tidak ada item dengan SKU valid, tidak ada yang bisa direservasi di WMS
@@ -132,6 +132,11 @@
         const outRef = doc(OUTBOUND_QUEUE_COL);
         tx.set(outRef, {
           invoiceNo, items: itemsWms, kasir: kasir||'', tipePacking: tipePacking||'dalam_kota',
+          // FITUR BARU — Pengiriman & kemasan yang dipilih kasir (snapshot ikut
+          // tersimpan di Firestore: outbound_queue/{id}.pengiriman). Untuk Dalam
+          // Kota berisi kemasan pilihan kasir (paper_bag / plastik_pex / dus_polos),
+          // untuk Luar Kota & Export berisi template baku (templateBaku:true).
+          pengiriman: pengiriman || { jenis: tipePacking||'dalam_kota', kemasan:'', kemasanLabel:'', templateBaku:false },
           status:'pending', createdAt: new Date().toISOString(),
           noOutbond, customerId: customerId || null, customerDetail
         });
@@ -466,6 +471,17 @@ tr:hover td{background:#fafaf8}
 .modal h3{font-size:16px;font-weight:600;margin-bottom:16px}
 .modal-footer{display:flex;gap:8px;margin-top:18px;justify-content:flex-end;flex-wrap:wrap}
 
+/* ========== PENGIRIMAN & KEMASAN (Kasir) ========== */
+.ship-box{background:#F4F8FD;border:1px solid #C9DAEE;border-radius:10px;padding:10px 12px;margin-bottom:10px}
+.ship-box > label{font-weight:600}
+.kemasan-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:4px}
+.kemasan-btn{border:1px solid #ccc;background:#fff;border-radius:8px;padding:8px 4px;font-size:11px;line-height:1.3;cursor:pointer;text-align:center;font-family:inherit;color:#333}
+.kemasan-btn .ic{display:block;font-size:20px;margin-bottom:2px}
+.kemasan-btn:hover{border-color:#1D9E75}
+.kemasan-btn.active{border:2px solid #1D9E75;background:#EDF7F3;font-weight:700;color:#0F5132;padding:7px 3px}
+.ship-box.need-pick .kemasan-grid{outline:2px solid #E24B4A;outline-offset:2px;border-radius:8px}
+.ship-info{display:inline-block;background:#EEF3FA;border:0.5px solid #C9DAEE;border-radius:4px;padding:1px 7px;font-size:11px;color:#2B4A73}
+
 /* ========== STRUK 58mm ========== */
 .struk58{font-family:'Courier New',monospace;font-size:12px;width:100%;max-width:340px;line-height:1.7;border:1px dashed #ccc;border-radius:8px;padding:12px 14px;margin:10px 0;background:#fafaf8}
 .struk58 .c{text-align:center}
@@ -645,6 +661,25 @@ tr:hover td{background:#fafaf8}
         <div class="tab-btn" id="tab-kredit" onclick="setCartMode('kredit')">📋 Kredit/Konsinyasi</div>
       </div>
 
+      <!-- Pengiriman & Kemasan — DITENTUKAN KASIR DI AWAL (kasir yang tahu barang
+           ini dikirim ke mana). Dalam Kota → kasir pilih kemasan. Luar Kota & Export
+           → otomatis template packing baku (tidak ada tawar-menawar). Disimpan ke
+           trx.pengiriman (Firestore: transaksi/{id}) dan outbound_queue (WMS). -->
+      <div id="tipe-packing-selector" class="ship-box">
+        <label>🚚 Tujuan Pengiriman *</label>
+        <select id="cart-tipe-packing" onchange="onTipePackingChange()" style="margin-top:4px">
+          <option value="dalam_kota">🏙️ Dalam Kota</option>
+          <option value="luar_kota">🚚 Luar Kota</option>
+          <option value="export">🌍 Export</option>
+        </select>
+        <div id="kemasan-dalam-kota-wrap" style="margin-top:8px">
+          <label style="font-size:12px">Bentuk Kemasan * <span style="color:#888;font-weight:400">(pilih salah satu)</span></label>
+          <div class="kemasan-grid" id="kemasan-options"></div>
+          <input type="hidden" id="cart-kemasan" value="">
+        </div>
+        <div id="template-baku-info" class="info-box" style="display:none;margin:8px 0 0"></div>
+      </div>
+
       <!-- Customer Selector (Tunai: opsional utk harga otomatis | Kredit: wajib) -->
       <div id="customer-selector" style="margin-bottom:10px">
         <label>Customer <span style="color:#888;font-weight:400">(opsional — utk harga Reseller/Grosir otomatis)</span></label>
@@ -652,18 +687,6 @@ tr:hover td{background:#fafaf8}
           <option value="">-- Umum (Harga Eceran) --</option>
         </select>
         <div id="customer-diskon-info" style="margin-top:6px"></div>
-      </div>
-
-      <!-- Jenis Pengiriman/Packing — dipilih kasir per order, menentukan checklist
-           Standar Packing mana yang harus dipakai staff gudang di WMS (diatur
-           dari Setting WMS: Dalam Kota / Luar Kota / Export). -->
-      <div id="tipe-packing-selector" style="margin-bottom:10px">
-        <label>Jenis Pengiriman</label>
-        <select id="cart-tipe-packing" style="margin-top:4px">
-          <option value="dalam_kota">🏙️ Dalam Kota</option>
-          <option value="luar_kota">🚚 Luar Kota</option>
-          <option value="export">🌍 Export</option>
-        </select>
       </div>
 
       <div class="cart-items-wrap" id="cart-items">
@@ -1348,7 +1371,7 @@ tr:hover td{background:#fafaf8}
         <select id="arsip-mode" onchange="renderArsip()">
           <option value="">Semua Mode</option>
           <option value="kredit">Kredit / Konsinyasi (ada Invoice)</option>
-          <option value="tunai">Tunai (ada Struk)</option>
+          <option value="tunai">Tunai (Invoice Tunai)</option>
         </select>
       </div>
       <div class="fld">
@@ -1413,7 +1436,7 @@ tr:hover td{background:#fafaf8}
 <!-- ============================= MODAL FAKTUR A4 ============================= -->
 <div id="modal-faktur" class="modal-bg" style="display:none">
   <div class="modal lg">
-    <h3>📄 Invoice &amp; Surat Jalan — Konsinyasi</h3>
+    <h3>📄 Invoice &amp; Surat Jalan</h3>
 
     <!-- Tab preview -->
     <div class="doc-tabs no-print">
@@ -1689,7 +1712,8 @@ function buildDummyTrx(mode){
     subtotal:subtotal, diskon:0, biayaLain:0, total:subtotal,
     bayar:subtotal, kembalian:0, metodeBayar:'tunai',
     mode:mode, jenisKredit:'kredit', customerId:null,
-    catatan:'Ini contoh tampilan — bukan transaksi sungguhan.', jatuhTempo:null
+    catatan:'Ini contoh tampilan — bukan transaksi sungguhan.', jatuhTempo:null,
+    pengiriman:{jenis:'dalam_kota',jenisLabel:'Dalam Kota',kemasan:'paper_bag',kemasanLabel:'Paper Bag',templateBaku:false}
   };
 }
 function previewStrukSetting(){
@@ -2098,6 +2122,78 @@ function gotoPage(id, btn){
 /* =====================================================================
    KASIR
 ===================================================================== */
+/* =====================================================================
+   PENGIRIMAN & KEMASAN
+   - Dalam Kota : kasir memilih kemasan (Paper Bag / Kantong Plastik PEX / Dus tanpa Wrapping)
+   - Luar Kota & Export : otomatis template packing baku, kasir tidak bisa mengubah
+   Hasil pilihan disimpan sebagai snapshot di trx.pengiriman:
+     { jenis, jenisLabel, kemasan, kemasanLabel, templateBaku }
+   → ikut tersimpan ke Firestore lewat koleksi 'transaksi' (saveDB) dan
+     dikirim ke WMS lewat 'outbound_queue' (posSyncOutboundToWMS).
+===================================================================== */
+const PENGIRIMAN_CONFIG = {
+  dalam_kota:{ label:'Dalam Kota', icon:'🏙️',
+    kemasan:[
+      {kode:'paper_bag',   label:'Paper Bag',            icon:'🛍️'},
+      {kode:'plastik_pex', label:'Kantong Plastik PEX',  icon:'🛒'},
+      {kode:'dus_polos',   label:'Dus tanpa Wrapping',   icon:'📦'}
+    ]
+  },
+  luar_kota:{ label:'Luar Kota', icon:'🚚',
+    templateLabel:'Template Packing Baku Luar Kota',
+    templateInfo:'Pengiriman Luar Kota otomatis memakai <strong>template packing baku</strong> (checklist Standar Packing Luar Kota di gudang). Tidak ada pilihan kemasan.'
+  },
+  export:{ label:'Export', icon:'🌍',
+    templateLabel:'Template Packing Baku Export',
+    templateInfo:'Pengiriman Export otomatis memakai <strong>template packing baku</strong> (checklist Standar Packing Export di gudang). Tidak ada pilihan kemasan.'
+  }
+};
+function renderKemasanOptions(){
+  const box=document.getElementById('kemasan-options'); if(!box) return;
+  const cur=document.getElementById('cart-kemasan')?.value||'';
+  box.innerHTML=PENGIRIMAN_CONFIG.dalam_kota.kemasan.map(k=>
+    `<button type="button" class="kemasan-btn${cur===k.kode?' active':''}" onclick="pilihKemasan('${k.kode}')"><span class="ic">${k.icon}</span>${k.label}</button>`
+  ).join('');
+}
+function pilihKemasan(kode){
+  document.getElementById('cart-kemasan').value=kode;
+  document.getElementById('tipe-packing-selector')?.classList.remove('need-pick');
+  renderKemasanOptions();
+}
+function onTipePackingChange(){
+  const jenis=document.getElementById('cart-tipe-packing').value||'dalam_kota';
+  const dk=jenis==='dalam_kota';
+  document.getElementById('kemasan-dalam-kota-wrap').style.display=dk?'block':'none';
+  const info=document.getElementById('template-baku-info');
+  info.style.display=dk?'none':'block';
+  info.innerHTML=dk?'':(PENGIRIMAN_CONFIG[jenis]?.templateInfo||'');
+  if(!dk){ document.getElementById('cart-kemasan').value=''; }
+  document.getElementById('tipe-packing-selector')?.classList.remove('need-pick');
+  renderKemasanOptions();
+}
+// Mengembalikan objek pengiriman, atau null kalau kasir belum memilih kemasan (Dalam Kota).
+function getPengirimanDipilih(){
+  const jenis=document.getElementById('cart-tipe-packing')?.value||'dalam_kota';
+  const cfg=PENGIRIMAN_CONFIG[jenis]||PENGIRIMAN_CONFIG.dalam_kota;
+  if(jenis==='dalam_kota'){
+    const kode=document.getElementById('cart-kemasan')?.value||'';
+    const opt=cfg.kemasan.find(k=>k.kode===kode);
+    if(!opt) return null;
+    return {jenis:'dalam_kota',jenisLabel:cfg.label,kemasan:opt.kode,kemasanLabel:opt.label,templateBaku:false};
+  }
+  return {jenis:jenis,jenisLabel:cfg.label,kemasan:'template_baku',kemasanLabel:cfg.templateLabel,templateBaku:true};
+}
+function resetPengirimanKasir(){
+  const sel=document.getElementById('cart-tipe-packing'); if(sel) sel.value='dalam_kota';
+  const k=document.getElementById('cart-kemasan'); if(k) k.value='';
+  onTipePackingChange();
+}
+// Teks ringkas untuk dokumen: "Dalam Kota — Paper Bag"
+function pengirimanRingkas(pg){
+  if(!pg) return '';
+  return pg.templateBaku ? `${pg.jenisLabel} — ${pg.kemasanLabel}` : `${pg.jenisLabel} — Kemasan: ${pg.kemasanLabel}`;
+}
+
 function setCartMode(mode){
   cartMode=mode;
   document.getElementById('tab-tunai').className='tab-btn'+(mode==='tunai'?' active':'');
@@ -2108,6 +2204,8 @@ function setCartMode(mode){
   if(mode==='kredit'&&!document.getElementById('kredit-jatuh-tempo').value) setJatuhTempoQuick(14);
   onCartCustomerChange();
 }
+
+renderKemasanOptions(); onTipePackingChange();
 
 function setJatuhTempoQuick(hari){
   const d=new Date(); d.setDate(d.getDate()+hari);
@@ -2310,6 +2408,14 @@ function hitungKembalian(totalOverride){
 async function prosesJual(){
   if(cart.length===0){toast('Keranjang kosong!');return;}
 
+  // Pengiriman WAJIB ditentukan kasir di awal. Dalam Kota → harus pilih kemasan.
+  const pengiriman=getPengirimanDipilih();
+  if(!pengiriman){
+    document.getElementById('tipe-packing-selector')?.classList.add('need-pick');
+    toast('Pilih bentuk kemasan pengiriman Dalam Kota dulu (Paper Bag / Kantong Plastik PEX / Dus tanpa Wrapping)!');
+    return;
+  }
+
   const cid=document.getElementById('cart-customer').value;
   const cust=getCustomer(cid);
 
@@ -2352,13 +2458,13 @@ async function prosesJual(){
     const tgl=new Date().toISOString();
     const items=buildItems();
     items.forEach(it=>{const p=getProduk(it.pid);if(p)p.stokReserved=(p.stokReserved||0)+it.qty;});
-    const trx={id:noNota,tgl,mode:'tunai',customerId:cid||'',items,subtotal,diskon:diskonNominal,biayaLain:0,total,bayar,kembalian:metode==='tunai'?bayar-total:0,catatan,metodeBayar:metode,notesBayar:notesTunai};
+    const trx={id:noNota,tgl,mode:'tunai',customerId:cid||'',items,subtotal,diskon:diskonNominal,biayaLain:0,total,bayar,kembalian:metode==='tunai'?bayar-total:0,catatan,metodeBayar:metode,notesBayar:notesTunai,pengiriman};
     DB.transaksi.push(trx);
     if(!DB.pembayaran) DB.pembayaran=[];
     DB.pembayaran.push({id:uid(),trxId:trx.id,tanggal:tgl.split('T')[0],jumlah:total,metode,notes:notesTunai});
     saveDB();
-    if(typeof window.posSyncOutboundToWMS==='function'){ const _sess=(typeof getSession==='function')?getSession():null; const _tipePacking=document.getElementById('cart-tipe-packing')?.value||'dalam_kota'; window.posSyncOutboundToWMS(trx.id, items, _sess?_sess.nama:'Kasir', _tipePacking, cid||null); }
-    tampilStruk58(trx);
+    if(typeof window.posSyncOutboundToWMS==='function'){ const _sess=(typeof getSession==='function')?getSession():null; window.posSyncOutboundToWMS(trx.id, items, _sess?_sess.nama:'Kasir', pengiriman.jenis, cid||null, pengiriman); }
+    tampilFakturA4(trx); // Tunai kini juga berbentuk Invoice A4 (+ Surat Jalan), bukan struk
   } else {
     if(!cid){toast('Pilih customer terlebih dahulu untuk transaksi kredit!');return;}
     const jatuhTempo=document.getElementById('kredit-jatuh-tempo').value;
@@ -2376,7 +2482,7 @@ async function prosesJual(){
     const tgl=new Date().toISOString();
     const items=buildItems();
     items.forEach(it=>{const p=getProduk(it.pid);if(p)p.stokReserved=(p.stokReserved||0)+it.qty;});
-    const trx={id:noNota,tgl,mode:'kredit',customerId:cid,items,subtotal,diskon:diskonNominal,biayaLain,total,bayar:0,kembalian:0,catatan,jenisKredit,jatuhTempo,noPO,expiredPO};
+    const trx={id:noNota,tgl,mode:'kredit',customerId:cid,items,subtotal,diskon:diskonNominal,biayaLain,total,bayar:0,kembalian:0,catatan,jenisKredit,jatuhTempo,noPO,expiredPO,pengiriman};
     DB.transaksi.push(trx);
 
     // Catat DP jika ada
@@ -2393,7 +2499,7 @@ async function prosesJual(){
       status:'belum',tglDibuat:new Date().toISOString()});
 
     saveDB();
-    if(typeof window.posSyncOutboundToWMS==='function'){ const _sess=(typeof getSession==='function')?getSession():null; const _tipePacking=document.getElementById('cart-tipe-packing')?.value||'dalam_kota'; window.posSyncOutboundToWMS(trx.id, items, _sess?_sess.nama:'Kasir', _tipePacking, cid||null); }
+    if(typeof window.posSyncOutboundToWMS==='function'){ const _sess=(typeof getSession==='function')?getSession():null; window.posSyncOutboundToWMS(trx.id, items, _sess?_sess.nama:'Kasir', pengiriman.jenis, cid||null, pengiriman); }
     tampilFakturA4(trx);
   }
 
@@ -2407,7 +2513,7 @@ async function prosesJual(){
   if(document.getElementById('kredit-no-po')) document.getElementById('kredit-no-po').value='';
   if(document.getElementById('kredit-expired-po')) document.getElementById('kredit-expired-po').value='';
   if(document.getElementById('notes-tunai')) document.getElementById('notes-tunai').value='';
-  if(document.getElementById('cart-tipe-packing')) document.getElementById('cart-tipe-packing').value='dalam_kota';
+  resetPengirimanKasir();
 }
 
 /* =====================================================================
@@ -2449,6 +2555,7 @@ function tampilStruk58(trx, isSalinan=false){
     <div class="c" style="font-size:10px;color:#888">${tglStr}</div>
     <div class="c" style="font-size:10px;color:#888">No: <strong>${trx.id}</strong></div>
     ${custLine}
+    ${trx.pengiriman?`<div class="row2" style="font-size:10px"><span>Kirim</span><span>${pengirimanRingkas(trx.pengiriman)}</span></div>`:''}
     <hr class="sep">
     ${rows}
     <hr class="sep">
@@ -2477,6 +2584,7 @@ function tampilStruk58(trx, isSalinan=false){
 ===================================================================== */
 function tampilFakturA4(trx, fakturContainer='faktur-isi', surjalContainer='surjal-isi', showModal=true, isSalinan=false){
   const c=getCustomer(trx.customerId);
+  const isTunai=trx.mode==='tunai';
   const d=new Date(trx.tgl);
   const tglStr=d.toLocaleDateString('id-ID',{day:'2-digit',month:'long',year:'numeric'});
 
@@ -2526,7 +2634,7 @@ function tampilFakturA4(trx, fakturContainer='faktur-isi', surjalContainer='surj
           ${((fS.showTelp&&sB.telp)||(fS.showWebsite&&sB.website))?`<div style="font-size:10px;color:#aaa;margin-top:1px">${[ (fS.showTelp&&sB.telp)?('WA: '+sB.telp):null, (fS.showWebsite&&sB.website)?sB.website:null ].filter(Boolean).join(' | ')}</div>`:''}
         </div>
         <div style="text-align:right">
-          <div style="font-size:18px;font-weight:700;color:#1a1a18">INVOICE PENJUALAN</div>
+          <div style="font-size:18px;font-weight:700;color:#1a1a18">${isTunai?'INVOICE PENJUALAN TUNAI':'INVOICE PENJUALAN'}</div>
           <div style="font-size:12px;color:#888;margin-top:2px">No: <strong style="color:#1a1a18">${trx.id}</strong></div>
           <div style="font-size:12px;color:#888">Tanggal: ${tglStr}</div>
           <div class="barcode-area" style="margin-top:6px"><svg id="${bcId}"></svg></div>
@@ -2539,15 +2647,16 @@ function tampilFakturA4(trx, fakturContainer='faktur-isi', surjalContainer='surj
           ${c?`<div><strong>${c.nama}</strong></div>
           <div>${c.toko||'-'}</div>
           <div>Telp: ${c.hp||'-'}</div>
-          <div style="color:#888;font-size:11px">${c.alamat||''}</div>`:'<div>—</div>'}
+          <div style="color:#888;font-size:11px">${c.alamat||''}</div>`:(isTunai?'<div><strong>Pelanggan Umum</strong></div>':'<div>—</div>')}
         </div>
         <div class="blok">
           <div class="ttl">Info Transaksi</div>
-          <div>Tipe: <span class="badge ${tipeBadgeClass(c?.tipe)}">${tipeLabel(c?.tipe||'umum')}</span> <span class="badge ${trx.jenisKredit==='konsinyasi'?'purple':'blue'}">${trx.jenisKredit==='konsinyasi'?'Konsinyasi':'Kredit'}</span></div>
+          <div>Tipe: <span class="badge ${tipeBadgeClass(c?.tipe)}">${tipeLabel(c?.tipe||'umum')}</span> ${isTunai?'<span class="badge green">Tunai</span>':`<span class="badge ${trx.jenisKredit==='konsinyasi'?'purple':'blue'}">${trx.jenisKredit==='konsinyasi'?'Konsinyasi':'Kredit'}</span>`}</div>
+          ${trx.pengiriman?`<div style="margin-top:4px;font-size:12px;color:#1a1a18">Pengiriman: <span class="ship-info">${pengirimanRingkas(trx.pengiriman)}</span></div>`:''}
           ${trx.noPO?`<div style="margin-top:4px;font-size:12px;color:#1a1a18">No PO: <strong>${trx.noPO}</strong></div>`:''}
           ${trx.expiredPO?`<div style="margin-top:2px;font-size:12px;color:#1a1a18">Expired PO: <strong>${fmtTgl(trx.expiredPO)}</strong></div>`:''}
           ${trx.catatan?`<div style="margin-top:4px;color:#555">Catatan: ${trx.catatan}</div>`:''}
-          <div style="margin-top:4px;font-size:12px;color:#1a1a18">Jatuh tempo: <strong>${trx.jatuhTempo?fmtTgl(trx.jatuhTempo):'sesuai perjanjian'}</strong></div>
+          ${isTunai?`<div style="margin-top:4px;font-size:12px;color:#1a1a18">Pembayaran: <strong>${metodeLabel(trx.metodeBayar||'tunai')}</strong>${trx.notesBayar?` <span style="color:#888">(Ref: ${trx.notesBayar})</span>`:''}</div>`:`<div style="margin-top:4px;font-size:12px;color:#1a1a18">Jatuh tempo: <strong>${trx.jatuhTempo?fmtTgl(trx.jatuhTempo):'sesuai perjanjian'}</strong></div>`}
           <div style="margin-top:4px">Status: ${statusBayarBadge(trx)} ${statusBayarTrx(trx)!=='lunas'?`<span style="font-size:11px;color:#888">(Sisa: ${fmt(getSisaTagihan(trx))})</span>`:''}</div>
         </div>
       </div>
@@ -2569,6 +2678,8 @@ function tampilFakturA4(trx, fakturContainer='faktur-isi', surjalContainer='surj
           ${trx.diskon>0?`<tr style="color:#1D9E75"><td>Diskon</td><td style="text-align:right">- ${fmt(trx.diskon)}</td></tr>`:''}
           ${trx.biayaLain>0?`<tr><td>Biaya Lainnya</td><td style="text-align:right">+ ${fmt(trx.biayaLain)}</td></tr>`:''}
           <tr class="total-final"><td><strong>Grand Total</strong></td><td style="text-align:right"><strong>${fmt(trx.total)}</strong></td></tr>
+          ${isTunai?`<tr><td>Dibayar (${metodeLabel(trx.metodeBayar||'tunai')})</td><td style="text-align:right">${fmt(trx.bayar)}</td></tr>
+          ${(trx.metodeBayar||'tunai')==='tunai'?`<tr><td>Kembalian</td><td style="text-align:right">${fmt(trx.kembalian||0)}</td></tr>`:''}`:''}
         </table>
       </div>
 
@@ -2599,9 +2710,9 @@ function tampilFakturA4(trx, fakturContainer='faktur-isi', surjalContainer='surj
   },80);
 
   const btnBayar=document.getElementById('btn-faktur-bayar');
-  if(btnBayar) btnBayar.setAttribute('onclick',`openModalPembayaran('${trx.id}')`);
+  if(btnBayar){ btnBayar.setAttribute('onclick',`openModalPembayaran('${trx.id}')`); btnBayar.style.display=isTunai?'none':''; } // tunai sudah lunas
   const btnBayarView=document.getElementById('btn-view-faktur-bayar');
-  if(btnBayarView) btnBayarView.setAttribute('onclick',`openModalPembayaran('${trx.id}')`);
+  if(btnBayarView){ btnBayarView.setAttribute('onclick',`openModalPembayaran('${trx.id}')`); btnBayarView.style.display=isTunai?'none':''; }
 
   if(showModal) document.getElementById('modal-faktur').style.display='flex';
 }
@@ -2675,6 +2786,8 @@ function buatSuratJalan(trx, container, isSalinan=false){
         </div>
         <div class="surjal-info-blok">
           <div class="lbl">Detail Pengiriman</div>
+          ${trx.pengiriman?`<div>Tujuan: <strong>${trx.pengiriman.jenisLabel}</strong></div>
+          <div>Kemasan: <strong>${trx.pengiriman.kemasanLabel}</strong>${trx.pengiriman.templateBaku?' <span style="font-size:10px;color:#888">(baku)</span>':''}</div>`:''}
           <div>Pengirim: <strong>___________________________</strong></div>
           <div>Kendaraan: ___________________________</div>
           <div>No. Polisi: ___________________________</div>
@@ -3385,35 +3498,8 @@ function bukaInvoiceRevisi(trxId){
     </div>`;
 
   let html='';
-  if(trx.mode==='tunai'){
-    // ---- Versi STRUK (untuk transaksi tunai) ----
-    const rowsHtml=rows.map(r=>`
-      <div class="row3">
-        <span>${r.nama.slice(0,18)}${r.retur>0?' (retur '+r.retur+')':''}</span>
-        <span>x${r.netQty}</span>
-        <span style="text-align:right">${fmt(r.lineTotal)}</span>
-      </div>`).join('');
-    html=`
-      ${noticeBox}
-      <div class="struk58" style="max-width:360px;margin:10px auto">
-        <div class="c bold" style="font-size:15px">${sB.nama}</div>
-        <div class="c" style="font-size:10px;color:#B91C1C;font-weight:700;letter-spacing:.05em">STRUK REVISI — PENGGANTI</div>
-        <div class="c" style="font-size:10px;color:#888">${sB.tagline||''}</div>
-        <hr class="sep">
-        <div class="c" style="font-size:10px;color:#888">Tgl Asli: ${tglAsli} • Tgl Revisi: ${tglRevisi}</div>
-        <div class="c" style="font-size:10px;color:#888">No: <strong>${trx.id}</strong></div>
-        <hr class="sep">
-        ${rowsHtml}
-        <hr class="sep">
-        <div class="row2"><span>Subtotal (net retur)</span><span>${fmt(subtotalNet)}</span></div>
-        ${diskonNet>0?`<div class="row2" style="color:#1D9E75"><span>Diskon</span><span>-${fmt(diskonNet)}</span></div>`:''}
-        ${biayaLain>0?`<div class="row2"><span>Biaya Lain</span><span>+${fmt(biayaLain)}</span></div>`:''}
-        <div class="row2 bold"><span>TOTAL REVISI</span><span>${fmt(totalNet)}</span></div>
-        <hr class="sep">
-        <div class="c" style="margin-top:4px"><svg id="${bcId}"></svg></div>
-      </div>`;
-  } else {
-    // ---- Versi FAKTUR A4 (untuk transaksi kredit/konsinyasi) ----
+  {
+    // ---- Versi INVOICE A4 (tunai, kredit & konsinyasi) ----
     const rowsHtml=rows.map(r=>`
       <tr>
         <td>${r.i+1}</td>
@@ -3452,7 +3538,8 @@ function bukaInvoiceRevisi(trxId){
             ${trx.noPO?`<div style="margin-top:4px;font-size:12px;color:#1a1a18">No PO: <strong>${trx.noPO}</strong></div>`:''}
             ${trx.expiredPO?`<div style="margin-top:2px;font-size:12px;color:#1a1a18">Expired PO: <strong>${fmtTgl(trx.expiredPO)}</strong></div>`:''}
             ${trx.catatan?`<div style="margin-top:4px;color:#555">Catatan: ${trx.catatan}</div>`:''}
-            <div style="margin-top:4px;font-size:11px;color:#888">Jatuh tempo: sesuai perjanjian</div>
+            <div style="margin-top:4px;font-size:11px;color:#888">${trx.mode==='tunai'?'Pembayaran: '+metodeLabel(trx.metodeBayar||'tunai')+' — Lunas':'Jatuh tempo: sesuai perjanjian'}</div>
+            ${trx.pengiriman?`<div style="margin-top:4px;font-size:12px"><span class="ship-info">${pengirimanRingkas(trx.pengiriman)}</span></div>`:''}
           </div>
         </div>
         <table class="faktur-tbl">
@@ -3644,18 +3731,22 @@ function lihatDokumen(trxId, isSalinan=false){
   if(trx.dibatalkan){
     toast(`⚠️ Invoice ${trx.id} berstatus DIBATALKAN oleh Gudang${trx.alasanBatal?': '+trx.alasanBatal:''}. Tetap dibuka untuk arsip.`, 'err', 6000);
   }
-  if(trx.mode==='tunai'){
-    tampilStruk58(trx, isSalinan);
-  } else {
-    // Fix: parameter ke-3 adalah surjalContainer, ke-4 adalah showModal
-    tampilFakturA4(trx,'view-faktur-isi','view-surjal-isi', false, isSalinan);
-    switchViewDocTab('faktur');
-    document.getElementById('modal-view-faktur').style.display='flex';
-    // Tandai modal sebagai salinan atau tidak
-    const modalEl=document.getElementById('modal-view-faktur');
-    if(isSalinan) modalEl.setAttribute('data-salinan','1');
-    else modalEl.removeAttribute('data-salinan');
-  }
+  // Tunai maupun kredit/konsinyasi sama-sama tampil sebagai Invoice A4 + Surat Jalan.
+  // Fix: parameter ke-3 adalah surjalContainer, ke-4 adalah showModal
+  tampilFakturA4(trx,'view-faktur-isi','view-surjal-isi', false, isSalinan);
+  switchViewDocTab('faktur');
+  document.getElementById('modal-view-faktur').style.display='flex';
+  // Tandai modal sebagai salinan atau tidak
+  const modalEl=document.getElementById('modal-view-faktur');
+  if(isSalinan) modalEl.setAttribute('data-salinan','1');
+  else modalEl.removeAttribute('data-salinan');
+}
+
+// Struk 58mm tetap tersedia sebagai cetakan tambahan untuk transaksi tunai (dari Arsip).
+function lihatStruk(trxId){
+  const trx=DB.transaksi.find(t=>t.id===trxId);
+  if(!trx) return;
+  tampilStruk58(trx, true);
 }
 
 /* =====================================================================
@@ -3697,14 +3788,13 @@ function renderArsip(){
       ? (sisa<=0?'<span class="badge green">Lunas</span>':sisa<t.total?`<span class="badge amber">Cicilan</span>`:'<span class="badge red">Belum Bayar</span>')
       : '<span class="badge green">Tunai</span>';
 
-    const aksiButtons=(isKredit
-      ? `<button class="btn sm success" onclick="lihatDokumen('${t.id}',true)" title="Lihat & print invoice+surat jalan — hasil cetak ditandai SALINAN">📄 Lihat Invoice</button>`
-      : `<button class="btn sm" onclick="lihatDokumen('${t.id}',true)" title="Lihat & print ulang struk">🧾 Lihat Struk</button>`)
+    const aksiButtons=`<button class="btn sm success" onclick="lihatDokumen('${t.id}',true)" title="Lihat & print invoice+surat jalan — hasil cetak ditandai SALINAN">📄 Lihat Invoice</button>`
+      + (isKredit?'':`<button class="btn sm" style="margin-top:4px" onclick="lihatStruk('${t.id}')" title="Cetak ulang struk 58mm">🧾 Struk</button>`)
       + `<button class="btn sm" style="margin-top:4px" onclick="buatCsvInvoice('${t.id}')" title="Download data barang di dokumen ini sebagai CSV">📥 Buat CSV</button>`;
 
     return `<tr>
       <td style="font-size:12px;white-space:nowrap">${fmtTgl(t.tgl)}</td>
-      <td><span class="sku-chip">${t.id}</span>${isKredit?` <span style="font-size:10px;color:#888">SJ/${t.id}</span>`:''}</td>
+      <td><span class="sku-chip">${t.id}</span><span style="font-size:10px;color:#888"> SJ/${t.id}</span>${t.pengiriman?`<div style="margin-top:2px"><span class="ship-info">${pengirimanRingkas(t.pengiriman)}</span></div>`:''}</td>
       <td><span class="badge ${isKredit?'blue':'green'}">${isKredit?'Kredit':'Tunai'}</span></td>
       <td>
         <div style="font-weight:500">${c?c.nama:'Umum'}</div>
@@ -4203,7 +4293,7 @@ function renderFollowupTable(){
     <!-- FAKTUR -->
     <div class="set-doc-card">
       <h3>📄 Invoice Penjualan (A4)</h3>
-      <div class="set-doc-desc">Tampil pada transaksi kredit/konsinyasi.</div>
+      <div class="set-doc-desc">Tampil pada semua transaksi: tunai, kredit & konsinyasi.</div>
       <div class="set-toggle-grid">
         <div class="set-toggle-row"><input type="checkbox" id="set-faktur-tagline"><label for="set-faktur-tagline">Tampilkan tagline di header</label></div>
         <div class="set-toggle-row"><input type="checkbox" id="set-faktur-alamat"><label for="set-faktur-alamat">Tampilkan alamat di header</label></div>
@@ -5471,10 +5561,10 @@ function poHapus(id){
 //    trxId-nya. Fungsi asli prosesJual() TIDAK diubah sama sekali. ──
 (function(){
   const _origProsesJualPO=prosesJual;
-  prosesJual=function(){
+  prosesJual=async function(){
     const poIdTerkait=cart.poId||null;
     const jumlahTrxSebelum=DB.transaksi.length;
-    _origProsesJualPO();
+    await _origProsesJualPO();
     if(poIdTerkait&&DB.transaksi.length>jumlahTrxSebelum){
       poEnsureDB();
       const trxBaru=DB.transaksi[DB.transaksi.length-1];
