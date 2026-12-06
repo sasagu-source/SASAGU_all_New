@@ -1347,6 +1347,13 @@ code{font-family:var(--font-mono,monospace);font-size:11px;background:var(--surf
           <option value="Permintaan event / kebutuhan mendadak">
         </datalist>
       </div>
+      <div id="mk-kurang-box" style="display:none;margin-bottom:12px;padding:10px;background:#FFF3E0;border:.5px solid #FFCC80;border-radius:8px">
+        <div id="mk-kurang-msg" style="font-size:11px;margin-bottom:8px"></div>
+        <div class="field-row">
+          <div class="field"><label>Alasan di bawah optimal <span style="color:red">*</span></label><select id="mk-kurang-alasan"><option value="">— pilih alasan —</option><option>Pesanan sedikit</option><option>Bahan baku kurang</option><option>Tenaga kerja kurang</option><option>Alat bermasalah</option><option>Uji coba / sampel</option><option>Lainnya</option></select></div>
+          <div class="field"><label>Catatan (opsional)</label><input id="mk-kurang-cat" placeholder="Keterangan tambahan"></div>
+        </div>
+      </div>
       <div class="field">
         <label>Batas waktu produksi harus selesai dieksekusi <span style="color:red">*</span></label>
         <input id="mk-batas" type="date">
@@ -2101,7 +2108,7 @@ function goTo(id,el){
   /* Penggunaan Bahan Baku: data dilindungi password Owner. Terkunci lagi setiap pindah menu. */
   if(id==='penggunaan' && !window._penggunaanTerbuka){ bukaGerbangPenggunaan(el); return; }
   if(id!=='penggunaan') window._penggunaanTerbuka=false;
-  if(id==='biaya'&&currentRole!=='owner'){alert('Standar Biaya hanya dapat diakses oleh Owner.');return;}
+  if((id==='biaya'||id==='kinerja')&&currentRole!=='owner'){alert('Halaman ini hanya dapat diakses oleh Owner.');return;}
   if(id==='resep'&&currentRole!=='owner'){
     alert('Resep Master hanya dapat diakses oleh Owner.');
     return;
@@ -2110,12 +2117,13 @@ function goTo(id,el){
   document.querySelectorAll('.nav-item').forEach(function(n){n.classList.remove('active')});
   document.getElementById('page-'+id).classList.add('active');
   if(el)el.classList.add('active');
-  var titles={dashboard:'Dashboard',pembelian:'Pembelian Bahan Baku',bahan:'Master Bahan Baku',penggunaan:'Penggunaan Bahan Baku',resep:'Resep Master',rencana:'Perencanaan Produksi',mulai:'Tahap 1 — Pembuatan Premix',biaya:'Standar Biaya Produksi'};
+  var titles={dashboard:'Dashboard',pembelian:'Pembelian Bahan Baku',bahan:'Master Bahan Baku',penggunaan:'Penggunaan Bahan Baku',resep:'Resep Master',rencana:'Perencanaan Produksi',mulai:'Tahap 1 — Pembuatan Premix',biaya:'Standar Biaya Produksi',kinerja:'Evaluasi Kinerja Produksi'};
   var subs={dashboard:'Ringkasan & alert produksi',penggunaan:'Saldo awal + pembelian − pemakaian produksi = sisa (khusus Owner)',pembelian:'Catat pembelian dan pantau perubahan harga',bahan:'Kelola kode, harga HPP, dan konversi satuan',resep:'Resep asli & tutorial — khusus Owner',rencana:'Dibuat oleh Kepala Produksi/Owner — tanpa nama bahan & HPP',mulai:'Eksekusi pembuatan premix sesuai instruksi resep master'};
   document.getElementById('page-title').textContent=titles[id]||id;
   document.getElementById('page-sub').textContent=subs[id]||'';
   if(id==='dashboard'){renderDash();SgcEfficiency.init();SgcProcessControl.init();}
   if(id==='biaya')biayaRender();
+  if(id==='kinerja')kinerjaRender();
   if(id==='pembelian')renderBeli();
   if(id==='bahan')renderBahan();
   if(id==='penggunaan')renderPenggunaan();
@@ -2142,6 +2150,7 @@ function setRole(r){
   if(btnResep)btnResep.style.display=isOwner?'':'none';
   if(navResep)navResep.style.display=isOwner?'':'none';
   var navBiaya=document.getElementById('nav-biaya');if(navBiaya)navBiaya.style.display=isOwner?'':'none';
+  var navKin=document.getElementById('nav-kinerja');if(navKin)navKin.style.display=isOwner?'':'none';
   if(btnRencana)btnRencana.style.display=(r==='staff')?'none':'';
   closeModal('modal-role');
   // Resep Master hanya untuk owner — jika sedang membuka halaman resep saat ganti ke peran lain, alihkan ke dashboard
@@ -3255,11 +3264,14 @@ function cetakPP(){
   if(!alasan){alert('Alasan produksi wajib diisi');return;}
   if(!batasWaktu){alert('Batas waktu eksekusi wajib diisi');return;}
   var r=resepData[ridx];if(!r)return;
+  var kk=biayaKurangInfo(r,qty),alasanKurang='',catKurang='';
+  if(kk.kurang){alasanKurang=document.getElementById('mk-kurang-alasan').value;catKurang=document.getElementById('mk-kurang-cat').value.trim();
+    if(!alasanKurang){alert('Produksi di bawah kapasitas optimal ('+qty+' dari '+kk.kap+' resep). Pilih alasannya dulu.');return;}}
   var tglRencana=today();
   var noDok=genDocNo(r.sku,tglRencana);
   var hppBahan=calcHPPResep(r.bahan,qty);var bs=biayaStdHitung(r);var hpp=hppBahan+bs.total;
   var rencana={noDok:noDok,sku:r.sku,produk:r.nama,jenis:r.jenis,batch:qty,tglRencana:tglRencana,
-    dibuatPada:new Date().toISOString(), kepala:kepala,alasan:alasan,batasWaktu:batasWaktu,hpp:hpp,hppBahan:hppBahan,biayaTemplate:bs.total,biayaStdKap:bs.kap,biayaStdTahap:bs.per,resepIdx:ridx,
+    dibuatPada:new Date().toISOString(), kepala:kepala,alasan:alasan,batasWaktu:batasWaktu,hpp:hpp,hppBahan:hppBahan,biayaTemplate:bs.total,biayaStdKap:bs.kap,biayaStdTahap:bs.per,kurangOptimal:!!kk.kurang,persenKapasitas:kk.kurang?kk.persen:100,alasanKurang:alasanKurang,catatanKurang:catKurang,biayaMenganggur:kk.kurang?Math.round(kk.idle):0,resepIdx:ridx,
     resepSnapshot:JSON.parse(JSON.stringify(r)),status:'menunggu'};
   rencanaData.push(rencana);
   rencanaSave();
@@ -4142,7 +4154,7 @@ var SGC_ACCOUNTS = [
     password: 'owner@sasagu2025',
     role: 'owner',
     nama: 'Owner',
-    aksesNav: ['dashboard','pekerjaan','pembelian','bahan','penggunaan','resep','rencana','mulai','t2','t3','t4','t5','t6','t6-audit','gudang','setting','biaya']
+    aksesNav: ['dashboard','pekerjaan','pembelian','bahan','penggunaan','resep','rencana','mulai','t2','t3','t4','t5','t6','t6-audit','gudang','setting','biaya','kinerja']
   },
   {
     username: 'produksi_mgr',
@@ -9304,6 +9316,7 @@ window.syncToFirebase = async function() {
       saveCol('rencana', window.rencanaData || [], 'noDok'),
       saveCol('rencana_dihapus', window.rencanaDihapusData || [], 'noDok'),
       saveCol('pengaturan_penggunaan', window._pgCutoff!==undefined ? [{id:'main',cutoff:window._pgCutoff}] : [], 'id'),
+      saveCol('pengaturan_biaya', [Object.assign({id:'main'}, window.biayaCfg||{})], 'id'),
       saveCol('eksekusi', window.eksekusiData || [], 'noDok'),
       saveCol('stok_t4', (window.SgcT4 && window.SgcT4.stokSimpan) || [], 'id'),
       saveCol('sku_produk', window.SgcSku ? Object.values(window.SgcSku.data || {}) : [], 'resepSku'),
@@ -9369,6 +9382,13 @@ window.loadFromFirebase = async function() {
       loadCol('stok_dough_t2'), loadCol('batch_t3'), loadCol('pengiriman_t6'), loadCol('t6_counter'), loadCol('t6_audit'), loadCol('t6_stock_deletions'), loadCol('produk_sasagu'), loadCol('t6_batch_meta'), loadCol('rencana_dihapus'), loadCol('pengaturan_penggunaan'), loadCol('gudang_cfg'), loadCol('gudang_master'), loadCol('rak_master'), loadCol('buka_segel')
     ]);
     if (bahan.length)     { window.bahanData = bahan; bahanSave(); }
+    try{ var bcArr=await loadCol('pengaturan_biaya'), bc=bcArr&&bcArr[0], bl=window.biayaCfg||{};
+      var lokalAda=((bl.pekerja||[]).length||(bl.alat||[]).length||(bl.habis||[]).length||(bl.gasHarga>0));
+      if(bc&&(!lokalAda||(bc.diubah||0)>=(bl.diubah||0))){ delete bc.id;
+        ['pekerja','alat','habis'].forEach(function(k){ if(!Array.isArray(bc[k])) bc[k]=[]; });
+        window.biayaCfg=bc; try{ localStorage.setItem(window.BIAYA_LS,JSON.stringify(bc)); }catch(e){} }
+      else if(lokalAda&&typeof window.biayaSave==='function'){ window.biayaSave(); } /* cloud kosong/lebih lama -> kirim data lokal */
+    }catch(e){ console.warn('[SASAGU] Standar Biaya gagal disinkronkan dengan Firebase',e); }
     /* Firebase menjadi sumber kebenaran untuk resep yang sudah berhasil dimuat.
        Jika koleksi cloud kosong, JANGAN hapus data lokal — ini mencegah browser
        offline/akun Firebase baru menimpa resep lokal dengan array kosong. */
@@ -11353,7 +11373,7 @@ function t6InjectPage(){
           '<div class="sec-label">Langkah 2 \u2014 Daftar Produk dalam Dokumen Ini</div>'+
           '<div id="t6-draft-warning" style="display:none;margin-bottom:10px;padding:10px 12px;background:#FFF3E0;border:.5px solid #FFCC80;border-radius:7px;font-size:11px;color:#7A3E00;font-weight:600"></div>'+
           '<div class="table-wrap"><table>'+
-            '<thead><tr><th>Kode Batch</th><th>SKU</th><th>Nama Produk</th><th>Jenis Penyimpanan</th><th style="text-align:right">Jumlah</th><th>Satuan</th><th>Tgl Expired</th><th>Nama QC</th><th></th></tr></thead>'+
+            '<thead><tr><th>Kode Batch</th><th>SKU</th><th>Nama Produk</th><th>Jenis Penyimpanan</th><th style="text-align:right">Jumlah</th><th>Satuan</th><th>Tgl Expired</th><th>Nama QC</th>'+(currentRole==='owner'?'<th style="text-align:right">HPP/pcs aktual · standar</th>':'')+'<th></th></tr></thead>'+
             '<tbody id="t6-draft-tbody"></tbody>'+
           '</table></div>'+
           '<div id="t6-draft-empty" class="empty-state" style="padding:20px"><i class="ti ti-clipboard-list"></i>Belum ada produk ditambahkan ke dokumen ini.</div>'+
@@ -11587,7 +11607,8 @@ window.SgcT6.konfirmasiKirimPopup=function(){
   S6._wip.items.push({
     batchKode:ctx.batchKode, skuCode:ctx.skuCode, namaProduk:ctx.namaProduk,
     jumlah:jumlah, satuan:'pcs', tglExpired:ctx.meta.tglExpired, namaQC:ctx.meta.namaQC,
-    jenisPenyimpanan:ctx.jenisPenyimpanan
+    jenisPenyimpanan:ctx.jenisPenyimpanan,
+    hpp:sgcHppPcsUntuk(ctx.batchKode,ctx.skuCode)
   });
   closeModal('modal-t6-kirim');
   window.SgcT6.renderDraft();
@@ -11644,6 +11665,7 @@ window.SgcT6.renderDraft=function(){
       '<td>pcs</td>'+
       '<td>'+fmtDate(it.tglExpired)+'</td>'+
       '<td>'+it.namaQC+'</td>'+
+      (currentRole==='owner'?'<td style="text-align:right;font-size:10px">'+(it.hpp?fmt(it.hpp.hppPerPcs)+(it.hpp.hppStdPerPcs?' · '+fmt(it.hpp.hppStdPerPcs):'')+(it.hpp.hppLengkap?'':'<br><span style="color:#E65100">belum lengkap (rencana lama)</span>')+(it.hpp.semuaBatchSelesai?'':'<br><span style="color:#E65100">batch belum semua selesai</span>'):'<span style="color:var(--text-muted)">tidak terhitung</span>')+'</td>':'')+
       '<td><button class="btn sm danger" onclick="SgcT6.hapusDariDraft('+i+')"><i class="ti ti-trash"></i></button></td>'+
     '</tr>';
   }).join('');
@@ -13552,8 +13574,18 @@ var BIAYA_TAHAP={t1:'Tahap 1 Premix',t2:'Tahap 2 Dough',t3:'Tahap 3 Panggang',t4
 var BIAYA_KIND={tk:['Tenaga kerja','menit'],gas:['Gas','jam'],alat:['Alat + listrik','menit'],hp:['Habis pakai','pcs']};
 var biayaCfg=(function(){try{var r=JSON.parse(localStorage.getItem(BIAYA_LS)||'null');if(r)return r;}catch(e){}
   return {gasHarga:0,gasJam:1,listrikKwh:0,jamKerja:173,pekerja:[],alat:[],habis:[]};})();
-function biayaSave(){try{localStorage.setItem(BIAYA_LS,JSON.stringify(biayaCfg));}catch(e){}
-  try{if(typeof window._sgcSaveItem==='function')window._sgcSaveItem('pengaturan_biaya',Object.assign({id:'main'},biayaCfg),'id');}catch(e){}}
+function biayaSave(){biayaCfg.diubah=Date.now();
+  try{localStorage.setItem(BIAYA_LS,JSON.stringify(biayaCfg));}catch(e){}
+  window._biayaSync='Menyimpan ke Firebase...';biayaStatusTampil();
+  (async function(){try{
+    if(typeof window._sgcRequireDbReady==='function')await window._sgcRequireDbReady();
+    if(typeof window._sgcSaveItem!=='function'){window._biayaSync='gagal: Firebase belum tersambung';}
+    else{var r=await window._sgcSaveItem('pengaturan_biaya',Object.assign({id:'main'},biayaCfg),'id');
+      window._biayaSync=(r&&r.ok)?'ok':'gagal: '+((r&&r.error)||(r&&r.skipped?'Firebase belum dikonfigurasi atau belum terhubung':'sebab tidak diketahui'));}
+  }catch(e){window._biayaSync='gagal: '+e.message;}
+  biayaStatusTampil();})();}
+function biayaStatusTampil(){var el=document.getElementById('biaya-sync');if(!el)return;var t=window._biayaSync||'';
+  el.innerHTML=t==='ok'?'<span style="color:#2E7D32">✓ Tersimpan di Firebase</span>':t.indexOf('gagal')===0?'<span style="color:#C62828">✗ Belum tersimpan di Firebase ('+escHtml(t.slice(7))+'). Data tetap aman di perangkat ini. Coba lagi atau klik Sync Firebase.</span>':'<span style="color:var(--text-muted)">'+escHtml(t)+'</span>';}
 function biayaFind(a,id){return (a||[]).filter(function(x){return x.id===id})[0];}
 function biayaLineCost(l){var c=biayaCfg,v=parseFloat(l.n)||0,f;
   if(l.k==='tk'){f=biayaFind(c.pekerja,l.ref);return f?(f.gaji/(c.jamKerja||173))/60*v:0;}
@@ -13610,16 +13642,93 @@ function biayaRender(){var h=document.getElementById('biaya-isi');if(!h)return;v
   function inp(list,i,f,v,w,num){return '<input style="width:'+w+'" '+(num?'type="number" step="any" ':'')+'value="'+escHtml(String(v==null?'':v))+'" onchange="biayaSet('+(list?"'"+list+"'":'null')+','+i+",'"+f+"',this.value,"+(num?1:0)+')">';}
   function card(t,body,add){return '<div class="card" style="margin-bottom:14px"><div class="card-head"><span style="font-weight:500;font-size:12px">'+t+'</span>'+(add?'<button class="btn sm" onclick="biayaAddItem(\''+add+'\')">+ Tambah</button>':'')+'</div><div class="card-body">'+body+'</div></div>';}
   var gasPj=(c.gasHarga||0)/(c.gasJam||1);
-  h.innerHTML='<div style="font-size:11px;color:var(--text-muted);margin-bottom:10px">Harga dasar untuk menghitung biaya standar di Resep Master. Perubahan di sini hanya memengaruhi rencana produksi yang dibuat sesudahnya.</div>'+
+  h.innerHTML='<div id="biaya-sync" style="font-size:11px;margin-bottom:8px"></div><div style="font-size:11px;color:var(--text-muted);margin-bottom:10px">Harga dasar untuk menghitung biaya standar di Resep Master. Perubahan di sini hanya memengaruhi rencana produksi yang dibuat sesudahnya.</div>'+
   card('Tarif dasar','<div class="field-row3"><div class="field"><label>Harga 1 tabung gas (Rp)</label>'+inp(null,0,'gasHarga',c.gasHarga,'100%',1)+'</div><div class="field"><label>1 tabung habis berapa jam</label>'+inp(null,0,'gasJam',c.gasJam,'100%',1)+'</div><div class="field"><label>Gas per jam</label><div style="padding:8px 0;font-weight:500">'+fmt(gasPj)+'</div></div></div>'+
     '<div class="field-row3"><div class="field"><label>Tarif listrik per kWh (Rp)</label>'+inp(null,0,'listrikKwh',c.listrikKwh,'100%',1)+'</div><div class="field"><label>Jam kerja per bulan</label>'+inp(null,0,'jamKerja',c.jamKerja,'100%',1)+'</div></div>')+
-  card('Tenaga kerja (gaji per orang)',(c.pekerja.length?'<table style="width:100%;font-size:11px"><tr><th align="left">Nama / posisi</th><th align="left">Gaji per bulan (Rp)</th><th align="right">Per menit</th><th></th></tr>'+c.pekerja.map(function(p,i){return '<tr><td>'+inp('pekerja',i,'nama',p.nama,'95%')+'</td><td>'+inp('pekerja',i,'gaji',p.gaji,'140px',1)+'</td><td align="right">'+fmt(p.gaji/(c.jamKerja||173)/60)+'</td><td><button class="del-btn" onclick="biayaDelItem(\'pekerja\','+i+')">×</button></td></tr>'}).join('')+'</table>':'<div class="empty-state" style="padding:10px">Belum ada tenaga kerja</div>'),'pekerja')+
+  card('Daftar karyawan (nama &amp; gaji) — dipakai untuk biaya dan evaluasi kinerja',(c.pekerja.length?'<table style="width:100%;font-size:11px"><tr><th align="left">Nama / posisi</th><th align="left">Gaji per bulan (Rp)</th><th align="right">Per menit</th><th></th></tr>'+c.pekerja.map(function(p,i){return '<tr><td>'+inp('pekerja',i,'nama',p.nama,'95%')+'</td><td>'+inp('pekerja',i,'gaji',p.gaji,'140px',1)+'</td><td align="right">'+fmt(p.gaji/(c.jamKerja||173)/60)+'</td><td><button class="del-btn" onclick="biayaDelItem(\'pekerja\','+i+')">×</button></td></tr>'}).join('')+'</table>':'<div class="empty-state" style="padding:10px">Belum ada tenaga kerja</div>'),'pekerja')+
   card('Alat (mixer, oven, dll)',(c.alat.length?'<table style="width:100%;font-size:11px"><tr><th align="left">Alat</th><th align="left">Daya (watt)</th><th align="left">Harga alat (Rp)</th><th align="left">Umur pakai (jam)</th><th align="right">Per menit</th><th></th></tr>'+c.alat.map(function(a,i){return '<tr><td>'+inp('alat',i,'nama',a.nama,'95%')+'</td><td>'+inp('alat',i,'watt',a.watt,'80px',1)+'</td><td>'+inp('alat',i,'harga',a.harga,'110px',1)+'</td><td>'+inp('alat',i,'umurJam',a.umurJam,'80px',1)+'</td><td align="right">'+fmt(biayaLineCost({k:'alat',ref:a.id,n:1}))+'</td><td><button class="del-btn" onclick="biayaDelItem(\'alat\','+i+')">×</button></td></tr>'}).join('')+'</table><div style="font-size:10px;color:var(--text-muted);margin-top:6px">Per menit = listrik (watt × tarif) + penyusutan (harga ÷ umur pakai).</div>':'<div class="empty-state" style="padding:10px">Belum ada alat</div>'),'alat')+
-  card('Bahan habis pakai (sarung tangan, haircap, celemek, paper bag, dll)',(c.habis.length?'<table style="width:100%;font-size:11px"><tr><th align="left">Nama</th><th align="left">Harga per pack (Rp)</th><th align="left">Isi per pack (pcs)</th><th align="right">Per pcs</th><th></th></tr>'+c.habis.map(function(a,i){return '<tr><td>'+inp('habis',i,'nama',a.nama,'95%')+'</td><td>'+inp('habis',i,'harga',a.harga,'110px',1)+'</td><td>'+inp('habis',i,'isi',a.isi,'80px',1)+'</td><td align="right">'+fmt(a.isi>0?a.harga/a.isi:0)+'</td><td><button class="del-btn" onclick="biayaDelItem(\'habis\','+i+')">×</button></td></tr>'}).join('')+'</table>':'<div class="empty-state" style="padding:10px">Belum ada bahan habis pakai</div>'),'habis');}
+  card('Bahan habis pakai (sarung tangan, haircap, celemek, paper bag, dll)',(c.habis.length?'<table style="width:100%;font-size:11px"><tr><th align="left">Nama</th><th align="left">Harga per pack (Rp)</th><th align="left">Isi per pack (pcs)</th><th align="right">Per pcs</th><th></th></tr>'+c.habis.map(function(a,i){return '<tr><td>'+inp('habis',i,'nama',a.nama,'95%')+'</td><td>'+inp('habis',i,'harga',a.harga,'110px',1)+'</td><td>'+inp('habis',i,'isi',a.isi,'80px',1)+'</td><td align="right">'+fmt(a.isi>0?a.harga/a.isi:0)+'</td><td><button class="del-btn" onclick="biayaDelItem(\'habis\','+i+')">×</button></td></tr>'}).join('')+'</table>':'<div class="empty-state" style="padding:10px">Belum ada bahan habis pakai</div>'),'habis');biayaStatusTampil();}
+/* ---- HPP per pcs untuk item pengiriman (Tahap 6) ----
+   Rantai: item T6 -> batch T2/T3 (nomorInduk) -> rencana (hpp total) .
+   HPP aktual per gram = HPP total rencana / total gram hasil bersih semua batch rencana itu.
+   HPP standar per gram = HPP batch optimal / yield standar batch optimal. */
+function sgcHppPcsUntuk(batchKode,skuCode){
+  try{
+    var bl=(window.SgcT2&&window.SgcT2.batchList)||[];
+    var b=bl.filter(function(x){return x.batchKode===batchKode})[0]; if(!b) return null;
+    var p=(window.rencanaData||[]).filter(function(x){return x.noDok===b.nomorInduk})[0]; if(!p||!(p.hpp>0)) return null;
+    var sk=window.SgcSku&&window.SgcSku.findBySku(skuCode); sk=sk&&sk.sku; if(!sk) return null;
+    var gp=parseFloat(sk.netto)||0; if(sk.satuan==='kg'||sk.satuan==='liter') gp*=1000; if(!(gp>0)) return null;
+    var sama=bl.filter(function(x){return x.nomorInduk===b.nomorInduk});
+    var gram=sama.reduce(function(a,x){return a+(parseFloat(x.yieldBersih)||0)},0); if(!(gram>0)) return null;
+    var out={hppPerPcs:Math.round(p.hpp/gram*gp*100)/100,hppStdPerPcs:null,
+      hppLengkap:p.biayaTemplate!==undefined,semuaBatchSelesai:sama.every(function(x){return x.selesai}),noDok:p.noDok};
+    var rs=p.resepSnapshot||{},yg=parseFloat(rs.yield)||0; if(rs.yieldSat==='kg') yg*=1000; else if(rs.yieldSat!=='gr') yg=0;
+    var kap=p.biayaStdKap||1,qty=p.batch||1;
+    if(yg>0&&p.hppBahan>0){ var stdTotal=(p.hppBahan/qty)*kap+(p.biayaTemplate||0);
+      out.hppStdPerPcs=Math.round(stdTotal/(yg*kap)*gp*100)/100; }
+    return out;
+  }catch(e){ return null; }
+}
 (function(){function init(){
   var nr=document.getElementById('nav-resep'),ps=document.getElementById('page-setting');
   if(nr&&!document.getElementById('nav-biaya'))nr.insertAdjacentHTML('afterend','<button class="nav-item" id="nav-biaya" onclick="goTo(\'biaya\',this)"'+(currentRole==='owner'?'':' style="display:none"')+'><i class="ti ti-calculator" aria-hidden="true"></i>Standar Biaya</button>');
   if(ps&&!document.getElementById('page-biaya'))ps.insertAdjacentHTML('afterend','<div class="page" id="page-biaya"><div id="biaya-isi"></div></div>');}
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init);else init();})();
+</script>
+<script>
+/* ===== KARYAWAN TERPUSAT + PERINGATAN DI BAWAH OPTIMAL + EVALUASI KINERJA ===== */
+var KARY_IDS=['mk-oleh','me-pelaksana','t3-operator','t4m-penyimpan','t5-operator','t5-recovery-operator','t5-adj-employee'];
+var KURANG_ALASAN=['Pesanan sedikit','Bahan baku kurang','Tenaga kerja kurang','Alat bermasalah','Uji coba / sampel','Lainnya'];
+function sgcKaryNama(){return (biayaCfg.pekerja||[]).map(function(p){return (p.nama||'').trim()}).filter(Boolean);}
+function sgcKaryOpts(n){return '<option value="">— pilih karyawan —</option>'+n.map(function(x){return '<option>'+escHtml(x)+'</option>'}).join('');}
+function sgcKaryConvert(){var n=sgcKaryNama();if(!n.length)return;var sig=n.join('|');
+  var vd=Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value');
+  KARY_IDS.forEach(function(id){var el=document.getElementById(id);if(!el)return;
+    if(el.tagName==='SELECT'){ if(el.dataset.kary&&el.dataset.kary!==sig){var cur=el.value;el.innerHTML=sgcKaryOpts(n);el.dataset.kary=sig;el.value=cur;} return; }
+    if(el.tagName!=='INPUT')return;
+    var s=document.createElement('select');s.id=id;s.className=el.className;s.style.cssText=el.style.cssText;s.dataset.kary=sig;
+    s.innerHTML=sgcKaryOpts(n);s.select=function(){};s.setSelectionRange=function(){};
+    Object.defineProperty(s,'value',{configurable:true,get:function(){return vd.get.call(this)},
+      set:function(v){if(v&&!Array.prototype.some.call(this.options,function(o){return o.value===v})){var o=document.createElement('option');o.textContent=v;this.appendChild(o);}vd.set.call(this,v);}});
+    el.parentNode.replaceChild(s,el);});}
+(function(){function go(){try{sgcKaryConvert();}catch(e){}}
+  new MutationObserver(go).observe(document.documentElement,{childList:true,subtree:true});
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',go);else go();})();
+/* ---- peringatan produksi di bawah optimal ---- */
+function biayaKurangInfo(r,qty){var b=biayaStdHitung(r);
+  if(!b.ada||qty>=b.kap)return {kurang:false,kap:b.kap};
+  return {kurang:true,kap:b.kap,persen:Math.round(qty/b.kap*100),idle:b.total*(1-qty/b.kap)};}
+function biayaKurangUpdate(){var box=document.getElementById('mk-kurang-box');if(!box)return;
+  var ridx=parseInt(document.getElementById('mk-ridx').value),qty=parseInt(document.getElementById('mk-qty').value)||1,r=resepData[ridx];
+  var k=r?biayaKurangInfo(r,qty):{kurang:false};box.style.display=k.kurang?'block':'none';if(!k.kurang)return;
+  document.getElementById('mk-kurang-msg').innerHTML='<strong>Di bawah kapasitas optimal:</strong> '+qty+' dari '+k.kap+' resep ('+k.persen+'%). '+
+    (currentRole==='owner'?'Biaya kapasitas menganggur sekitar <strong>'+fmt(k.idle)+'</strong>. ':'')+'Isi alasannya sebelum rencana disimpan.';}
+(function(){var o=window.updateKonversi;window.updateKonversi=function(){o.apply(this,arguments);try{biayaKurangUpdate();}catch(e){}};updateKonversi=window.updateKonversi;
+  var ok=window.openKonversi;window.openKonversi=function(){var a=document.getElementById('mk-kurang-alasan'),c=document.getElementById('mk-kurang-cat');if(a)a.value='';if(c)c.value='';return ok.apply(this,arguments);};openKonversi=window.openKonversi;})();
+/* ---- halaman Evaluasi Kinerja (Owner) ---- */
+function kinOk(ts,ym){return !ym||String(ts||'').slice(0,7)===ym;}
+function kinAgg(ym){var R={};
+  function g(n){n=(n||'').trim();if(!n)return null;var k=n.toLowerCase();return R[k]||(R[k]={nama:n,t1:0,t1r:0,t3:0,t3g:0,t3b:0,t3w:0,t4:0,t5:0,t5g:0,t5p:0});}
+  var rc=window.rencanaData||[];
+  (window.eksekusiData||(typeof eksekusiData!=='undefined'?eksekusiData:[])||[]).forEach(function(e){if(!kinOk(e.tglProduksi,ym))return;var x=g(e.pelaksana);if(!x)return;x.t1++;var p=rc.filter(function(q){return q.noDok===e.noDok})[0];x.t1r+=p?(p.batch||0):0;});
+  ((window.SgcT2||{}).batchList||[]).forEach(function(b){if(!kinOk(b.waktuOven,ym))return;var x=g(b.operatorOven);if(!x)return;x.t3++;x.t3g+=b.totalProduksi||0;x.t3b+=b.yieldBersih||0;x.t3w+=b.wasteGram||0;});
+  ((window.SgcT4||{}).stokSimpan||[]).forEach(function(i){if(!i.waktuSimpan||!kinOk(i.waktuSimpan,ym))return;var x=g(i.namaPenyimpan);if(x)x.t4++;});
+  ((window.SgcT5||{}).histori||[]).forEach(function(h){if(!kinOk(h.waktuKemas,ym))return;var x=g(h.operatorKemas);if(!x)return;x.t5++;x.t5g+=h.totalGramDikemas||0;(h.items||[]).forEach(function(it){x.t5p+=parseFloat(it.jumlah)||0;});});
+  return Object.keys(R).map(function(k){return R[k]}).sort(function(a,b){return a.nama.localeCompare(b.nama)});}
+function kinerjaRender(){var h=document.getElementById('kinerja-isi');if(!h)return;
+  var ym=window._kinYm===undefined?today().slice(0,7):window._kinYm,n=function(v){return Math.round(v).toLocaleString('id-ID')},pct=function(a,b){return b>0?(Math.round(a/b*1000)/10)+'%':'-'};
+  var rows=kinAgg(ym),th='style="text-align:right"';
+  var tb=rows.length?rows.map(function(x){return '<tr><td><strong>'+escHtml(x.nama)+'</strong></td><td '+th+'>'+x.t1+' ('+x.t1r+' resep)</td><td '+th+'>'+x.t3+'</td><td '+th+'>'+pct(x.t3b,x.t3g)+'</td><td '+th+'>'+pct(x.t3w,x.t3g)+'</td><td '+th+'>'+x.t4+'</td><td '+th+'>'+x.t5+'</td><td '+th+'>'+n(x.t5p)+'</td></tr>'}).join(''):'<tr><td colspan="8"><div class="empty-state" style="padding:12px">Belum ada data pada periode ini</div></td></tr>';
+  var kg={},tot=0,cnt=0;(window.rencanaData||[]).forEach(function(p){if(!p.kurangOptimal||!kinOk(p.tglRencana,ym))return;var a=p.alasanKurang||'(tanpa alasan)';kg[a]=kg[a]||{c:0,i:0};kg[a].c++;kg[a].i+=p.biayaMenganggur||0;tot+=p.biayaMenganggur||0;cnt++;});
+  var kt=Object.keys(kg).map(function(a){return '<tr><td>'+escHtml(a)+'</td><td '+th+'>'+kg[a].c+'</td><td '+th+'>'+fmt(kg[a].i)+'</td></tr>'}).join('')||'<tr><td colspan="3"><div class="empty-state" style="padding:12px">Tidak ada produksi di bawah optimal</div></td></tr>';
+  h.innerHTML='<div style="display:flex;gap:8px;align-items:center;margin-bottom:12px;flex-wrap:wrap"><label style="font-size:11px">Periode</label><input type="month" value="'+ym+'" onchange="window._kinYm=this.value;kinerjaRender()"><button class="btn sm" onclick="window._kinYm=\'\';kinerjaRender()">Semua waktu</button></div>'+
+  '<div class="card" style="margin-bottom:14px"><div class="card-head"><span style="font-weight:500;font-size:12px">Kinerja per karyawan</span></div><div class="card-body" style="overflow-x:auto"><table style="width:100%;font-size:11px"><thead><tr><th align="left">Karyawan</th><th '+th+'>Tahap 1: batch</th><th '+th+'>Tahap 3: batch oven</th><th '+th+'>Yield bersih</th><th '+th+'>Waste</th><th '+th+'>Tahap 4: simpan</th><th '+th+'>Tahap 5: kemas</th><th '+th+'>Pcs dikemas</th></tr></thead><tbody>'+tb+'</tbody></table>'+
+  '<div style="font-size:10px;color:var(--text-muted);margin-top:8px">Yield dan waste dihitung dari hasil panggang per operator oven. Hasil juga dipengaruhi bahan dan alat, jadi baca sebagai petunjuk untuk ditanyakan, bukan vonis. Waktu kerja aktual vs standar belum tersedia karena aplikasi belum mencatat jam mulai dan selesai per tahap.</div></div></div>'+
+  '<div class="card"><div class="card-head"><span style="font-weight:500;font-size:12px">Produksi di bawah optimal: '+cnt+' rencana, biaya menganggur '+fmt(tot)+'</span></div><div class="card-body"><table style="width:100%;font-size:11px"><thead><tr><th align="left">Alasan</th><th '+th+'>Jumlah rencana</th><th '+th+'>Biaya menganggur</th></tr></thead><tbody>'+kt+'</tbody></table></div></div>';}
+(function(){function init(){var nb=document.getElementById('nav-biaya'),pb=document.getElementById('page-biaya');
+  if(nb&&!document.getElementById('nav-kinerja'))nb.insertAdjacentHTML('afterend','<button class="nav-item" id="nav-kinerja" onclick="goTo(\'kinerja\',this)"'+(currentRole==='owner'?'':' style="display:none"')+'><i class="ti ti-chart-bar" aria-hidden="true"></i>Evaluasi Kinerja</button>');
+  if(pb&&!document.getElementById('page-kinerja'))pb.insertAdjacentHTML('afterend','<div class="page" id="page-kinerja"><div id="kinerja-isi"></div></div>');}
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init);else init();})();
 </script>
 </body>
