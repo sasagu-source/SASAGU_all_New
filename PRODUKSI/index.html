@@ -1283,6 +1283,12 @@ code{font-family:var(--font-mono,monospace);font-size:11px;background:var(--surf
         <div class="val" id="mr-hpp-val">Rp 0</div>
         <div class="sub" id="mr-hpp-sub">Isi komposisi untuk menghitung</div>
       </div>
+      <div class="sec-label">Standar biaya per batch optimal (di luar bahan)</div>
+      <div style="font-size:10px;color:var(--text-muted);margin:-3px 0 8px">Biaya ini tetap penuh walau produksi kurang dari batch optimal. Tarif diisi di menu Standar Biaya.</div>
+      <div class="field" style="max-width:220px"><label>Batch optimal = berapa resep?</label><input id="mr-kap" type="number" min="1" value="4" oninput="biayaFormPreview()"></div>
+      <div id="mr-bi-list"></div>
+      <button class="btn sm" onclick="biayaAddRow()"><i class="ti ti-plus" aria-hidden="true"></i>Tambah baris biaya</button>
+      <div class="hpp-preview" style="margin-top:10px"><div class="lbl">Biaya tetap per batch optimal</div><div class="val" id="mr-bi-val">Rp 0</div><div class="sub" id="mr-bi-sub"></div></div>
       <div class="sec-label">Tutorial cara membuat (per tahap)</div>
       <div style="font-size:10px;color:var(--text-muted);margin:-3px 0 8px">Hanya owner yang dapat mengisi/mengedit tutorial ini. Tulis instruksi di kolom masing-masing tahap, lalu centang <strong>Aktif</strong> pada tahap yang ingin ditampilkan di halaman &ldquo;Mulai Produksi&rdquo; — tahap yang tidak dicentang akan disembunyikan saat produksi meskipun instruksinya sudah ditulis.</div>
       <div id="mr-tut-list"></div>
@@ -2095,6 +2101,7 @@ function goTo(id,el){
   /* Penggunaan Bahan Baku: data dilindungi password Owner. Terkunci lagi setiap pindah menu. */
   if(id==='penggunaan' && !window._penggunaanTerbuka){ bukaGerbangPenggunaan(el); return; }
   if(id!=='penggunaan') window._penggunaanTerbuka=false;
+  if(id==='biaya'&&currentRole!=='owner'){alert('Standar Biaya hanya dapat diakses oleh Owner.');return;}
   if(id==='resep'&&currentRole!=='owner'){
     alert('Resep Master hanya dapat diakses oleh Owner.');
     return;
@@ -2103,11 +2110,12 @@ function goTo(id,el){
   document.querySelectorAll('.nav-item').forEach(function(n){n.classList.remove('active')});
   document.getElementById('page-'+id).classList.add('active');
   if(el)el.classList.add('active');
-  var titles={dashboard:'Dashboard',pembelian:'Pembelian Bahan Baku',bahan:'Master Bahan Baku',penggunaan:'Penggunaan Bahan Baku',resep:'Resep Master',rencana:'Perencanaan Produksi',mulai:'Tahap 1 — Pembuatan Premix'};
+  var titles={dashboard:'Dashboard',pembelian:'Pembelian Bahan Baku',bahan:'Master Bahan Baku',penggunaan:'Penggunaan Bahan Baku',resep:'Resep Master',rencana:'Perencanaan Produksi',mulai:'Tahap 1 — Pembuatan Premix',biaya:'Standar Biaya Produksi'};
   var subs={dashboard:'Ringkasan & alert produksi',penggunaan:'Saldo awal + pembelian − pemakaian produksi = sisa (khusus Owner)',pembelian:'Catat pembelian dan pantau perubahan harga',bahan:'Kelola kode, harga HPP, dan konversi satuan',resep:'Resep asli & tutorial — khusus Owner',rencana:'Dibuat oleh Kepala Produksi/Owner — tanpa nama bahan & HPP',mulai:'Eksekusi pembuatan premix sesuai instruksi resep master'};
   document.getElementById('page-title').textContent=titles[id]||id;
   document.getElementById('page-sub').textContent=subs[id]||'';
   if(id==='dashboard'){renderDash();SgcEfficiency.init();SgcProcessControl.init();}
+  if(id==='biaya')biayaRender();
   if(id==='pembelian')renderBeli();
   if(id==='bahan')renderBahan();
   if(id==='penggunaan')renderPenggunaan();
@@ -2133,6 +2141,7 @@ function setRole(r){
   if(btnBahan)btnBahan.style.display=isOwner?'':'none';
   if(btnResep)btnResep.style.display=isOwner?'':'none';
   if(navResep)navResep.style.display=isOwner?'':'none';
+  var navBiaya=document.getElementById('nav-biaya');if(navBiaya)navBiaya.style.display=isOwner?'':'none';
   if(btnRencana)btnRencana.style.display=(r==='staff')?'none':'';
   closeModal('modal-role');
   // Resep Master hanya untuk owner — jika sedang membuka halaman resep saat ganti ke peran lain, alihkan ke dashboard
@@ -2982,7 +2991,8 @@ function saveResep(){
     yieldSat:document.getElementById('mr-yield-sat').value,
     catatan:document.getElementById('mr-catatan').value.trim(),bahan:bahan,tutorial:tut,
     expiredDough:expDough,
-    premixShelfLifeDays:parseInt(document.getElementById('mr-premix-shelf-life').value,10)||0};
+    premixShelfLifeDays:parseInt(document.getElementById('mr-premix-shelf-life').value,10)||0,
+    biayaStd:biayaFormGet()};
   if(idx>=0){resepArr[idx]=obj;}else{resepArr.push(obj);}
   window.resepData = resepArr; resepData = resepArr;
   /* SIMPAN LOKAL TERLEBIH DAHULU, lalu TUNGGU Firebase selesai.
@@ -3012,6 +3022,7 @@ function clearResepForm(){
   var ps=document.getElementById('mr-premix-shelf-life');if(ps)ps.value='';
   document.getElementById('mr-idx').value='-1';document.getElementById('mr-ing-list').innerHTML='';
   initTahapForm(null);
+  try{biayaFormLoad(null);}catch(e){}
   document.getElementById('mr-hpp-val').textContent='Rp 0';document.getElementById('mr-title').textContent='Tambah resep master';
 }
 
@@ -3027,6 +3038,7 @@ function editResep(idx){
   var ps=document.getElementById('mr-premix-shelf-life');if(ps)ps.value=r.premixShelfLifeDays||'';
   document.getElementById('mr-ing-list').innerHTML='';ingCount=0;
   r.bahan.forEach(function(item){addIng(item.kode,item.jumlah,item.sat,item.premixCode||'');});
+  try{biayaFormLoad(r);}catch(e){}
   /* Gabungkan expiredDough ke dalam tut agar buildTahapForm bisa membacanya */
   var tut2 = Object.assign({}, r.tutorial||{});
   if(r.expiredDough) tut2.expiredDough = r.expiredDough;
@@ -3078,7 +3090,7 @@ function renderResep(){
     if(!isOwner)html+=' <span class="badge b-green" style="margin-left:4px"><i class="ti ti-eye" style="font-size:9px"></i> Baca saja</span>';
     html+='</div>';
     html+='<div style="text-align:right">';
-    if(isOwner){html+='<div style="font-size:10px;color:var(--text-muted)">HPP per batch</div><div style="font-size:16px;font-weight:500;color:var(--brand-dark)">'+fmt(hpp)+'</div><div style="font-size:10px;color:var(--text-muted)">'+fmt(hppPerSat)+'/'+r.yieldSat+'</div>';}
+    if(isOwner){html+='<div style="font-size:10px;color:var(--text-muted)">HPP per batch</div><div style="font-size:16px;font-weight:500;color:var(--brand-dark)">'+fmt(hpp)+'</div><div style="font-size:10px;color:var(--text-muted)">'+fmt(hppPerSat)+'/'+r.yieldSat+'</div>';html+=biayaStdCardHtml(r,hpp);}
     html+='</div></div>';
     html+='<div class="card-body">';
 
@@ -3245,9 +3257,9 @@ function cetakPP(){
   var r=resepData[ridx];if(!r)return;
   var tglRencana=today();
   var noDok=genDocNo(r.sku,tglRencana);
-  var hpp=calcHPPResep(r.bahan,qty);
+  var hppBahan=calcHPPResep(r.bahan,qty);var bs=biayaStdHitung(r);var hpp=hppBahan+bs.total;
   var rencana={noDok:noDok,sku:r.sku,produk:r.nama,jenis:r.jenis,batch:qty,tglRencana:tglRencana,
-    dibuatPada:new Date().toISOString(), kepala:kepala,alasan:alasan,batasWaktu:batasWaktu,hpp:hpp,resepIdx:ridx,
+    dibuatPada:new Date().toISOString(), kepala:kepala,alasan:alasan,batasWaktu:batasWaktu,hpp:hpp,hppBahan:hppBahan,biayaTemplate:bs.total,biayaStdKap:bs.kap,biayaStdTahap:bs.per,resepIdx:ridx,
     resepSnapshot:JSON.parse(JSON.stringify(r)),status:'menunggu'};
   rencanaData.push(rencana);
   rencanaSave();
@@ -4130,7 +4142,7 @@ var SGC_ACCOUNTS = [
     password: 'owner@sasagu2025',
     role: 'owner',
     nama: 'Owner',
-    aksesNav: ['dashboard','pekerjaan','pembelian','bahan','penggunaan','resep','rencana','mulai','t2','t3','t4','t5','t6','t6-audit','gudang','setting']
+    aksesNav: ['dashboard','pekerjaan','pembelian','bahan','penggunaan','resep','rencana','mulai','t2','t3','t4','t5','t6','t6-audit','gudang','setting','biaya']
   },
   {
     username: 'produksi_mgr',
@@ -13533,5 +13545,82 @@ document.addEventListener('DOMContentLoaded',function(){
 })();
 </script>
 
+<script>
+/* ===== STANDAR BIAYA PRODUKSI (tenaga kerja, gas, listrik, alat, habis pakai) ===== */
+var BIAYA_LS='sgc_biaya_std_v1';
+var BIAYA_TAHAP={t1:'Tahap 1 Premix',t2:'Tahap 2 Dough',t3:'Tahap 3 Panggang',t4:'Tahap 4 Simpan',t5:'Tahap 5 Kemas',bs:'Bersih-bersih'};
+var BIAYA_KIND={tk:['Tenaga kerja','menit'],gas:['Gas','jam'],alat:['Alat + listrik','menit'],hp:['Habis pakai','pcs']};
+var biayaCfg=(function(){try{var r=JSON.parse(localStorage.getItem(BIAYA_LS)||'null');if(r)return r;}catch(e){}
+  return {gasHarga:0,gasJam:1,listrikKwh:0,jamKerja:173,pekerja:[],alat:[],habis:[]};})();
+function biayaSave(){try{localStorage.setItem(BIAYA_LS,JSON.stringify(biayaCfg));}catch(e){}
+  try{if(typeof window._sgcSaveItem==='function')window._sgcSaveItem('pengaturan_biaya',Object.assign({id:'main'},biayaCfg),'id');}catch(e){}}
+function biayaFind(a,id){return (a||[]).filter(function(x){return x.id===id})[0];}
+function biayaLineCost(l){var c=biayaCfg,v=parseFloat(l.n)||0,f;
+  if(l.k==='tk'){f=biayaFind(c.pekerja,l.ref);return f?(f.gaji/(c.jamKerja||173))/60*v:0;}
+  if(l.k==='gas')return ((c.gasHarga||0)/(c.gasJam||1))*v;
+  if(l.k==='alat'){f=biayaFind(c.alat,l.ref);return f?(((f.watt||0)/1000)*(c.listrikKwh||0)+(f.harga||0)/(f.umurJam||1))/60*v:0;}
+  if(l.k==='hp'){f=biayaFind(c.habis,l.ref);return f&&f.isi>0?f.harga/f.isi*v:0;}
+  return 0;}
+function biayaStdHitung(r){var s=(r&&r.biayaStd)||{},lines=s.lines||[],per={},tot=0;
+  lines.forEach(function(l){var c=biayaLineCost(l);per[l.t]=(per[l.t]||0)+c;tot+=c;});
+  return {kap:parseFloat(s.kap)||1,per:per,total:tot,ada:lines.length>0};}
+function biayaPerText(per){return Object.keys(BIAYA_TAHAP).filter(function(t){return per[t]>0}).map(function(t){return BIAYA_TAHAP[t]+' '+fmt(per[t])}).join(' · ');}
+function biayaStdCardHtml(r,hppBahan1){var b=biayaStdHitung(r);
+  if(!b.ada)return '<div style="font-size:10px;color:var(--text-muted);margin-top:6px">Standar biaya belum diisi</div>';
+  var tot=hppBahan1*b.kap+b.total,y=(r.yield||0)*b.kap;
+  return '<div style="margin-top:8px;padding-top:6px;border-top:.5px solid var(--border)"><div style="font-size:10px;color:var(--text-muted)">HPP standar batch optimal ('+b.kap+' resep)</div>'+
+    '<div style="font-size:16px;font-weight:500;color:var(--brand-dark)">'+fmt(tot)+'</div>'+
+    '<div style="font-size:10px;color:var(--text-muted)">'+(y>0?fmt(tot/y)+'/'+r.yieldSat+' · ':'')+'Bahan '+fmt(hppBahan1*b.kap)+' · Biaya tetap '+fmt(b.total)+'</div>'+
+    '<div style="font-size:10px;color:var(--text-muted);max-width:340px">'+biayaPerText(b.per)+'</div></div>';}
+/* ---- editor di modal Resep Master ---- */
+function biayaOpts(k,sel){var c=biayaCfg,a=k==='tk'?c.pekerja:k==='alat'?c.alat:k==='hp'?c.habis:[];
+  return (a||[]).map(function(x){return '<option value="'+x.id+'"'+(x.id===sel?' selected':'')+'>'+escHtml(x.nama||'(tanpa nama)')+'</option>'}).join('')||'<option value="">(isi dulu di Standar Biaya)</option>';}
+function biayaAddRow(l){l=l||{t:'t1',k:'tk',ref:'',n:''};
+  var d=document.createElement('div');d.className='bi-row';
+  d.style.cssText='display:grid;grid-template-columns:1.2fr .9fr 1.4fr .6fr 70px auto;gap:6px;margin-bottom:6px;align-items:center';
+  var to=Object.keys(BIAYA_TAHAP).map(function(t){return '<option value="'+t+'"'+(l.t===t?' selected':'')+'>'+BIAYA_TAHAP[t]+'</option>'}).join('');
+  var ko=Object.keys(BIAYA_KIND).map(function(k){return '<option value="'+k+'"'+(l.k===k?' selected':'')+'>'+BIAYA_KIND[k][0]+'</option>'}).join('');
+  d.innerHTML='<select onchange="biayaFormPreview()">'+to+'</select><select onchange="biayaKindChg(this)">'+ko+'</select>'+
+    '<select onchange="biayaFormPreview()"'+(l.k==='gas'?' style="visibility:hidden"':'')+'>'+biayaOpts(l.k,l.ref)+'</select>'+
+    '<input type="number" min="0" step="any" value="'+(l.n||'')+'" placeholder="'+BIAYA_KIND[l.k][1]+'" oninput="biayaFormPreview()">'+
+    '<span class="bi-cost" style="font-size:11px;color:var(--text-muted)">Rp 0</span><button class="del-btn" onclick="this.parentNode.remove();biayaFormPreview()">×</button>';
+  document.getElementById('mr-bi-list').appendChild(d);biayaFormPreview();}
+function biayaKindChg(el){var row=el.parentNode,s=row.querySelectorAll('select'),k=el.value;
+  s[2].innerHTML=biayaOpts(k,'');s[2].style.visibility=k==='gas'?'hidden':'';row.querySelector('input').placeholder=BIAYA_KIND[k][1];biayaFormPreview();}
+function biayaFormGet(){var lines=[];
+  document.querySelectorAll('#mr-bi-list .bi-row').forEach(function(row){var s=row.querySelectorAll('select'),n=parseFloat(row.querySelector('input').value)||0;
+    if(n>0)lines.push({t:s[0].value,k:s[1].value,ref:s[1].value==='gas'?'':s[2].value,n:n});});
+  var kap=parseFloat((document.getElementById('mr-kap')||{}).value)||1;
+  return {kap:kap,lines:lines};}
+function biayaFormPreview(){var g=biayaFormGet(),r={biayaStd:g},b=biayaStdHitung(r);
+  document.querySelectorAll('#mr-bi-list .bi-row').forEach(function(row){var s=row.querySelectorAll('select');
+    row.querySelector('.bi-cost').textContent=fmt(biayaLineCost({t:s[0].value,k:s[1].value,ref:s[2].value,n:row.querySelector('input').value}));});
+  var v=document.getElementById('mr-bi-val'),sub=document.getElementById('mr-bi-sub');
+  if(v)v.textContent=fmt(b.total);if(sub)sub.textContent=b.ada?biayaPerText(b.per):'Tambah baris biaya untuk menghitung';}
+function biayaFormLoad(r){var l=document.getElementById('mr-bi-list');if(!l)return;l.innerHTML='';
+  var s=(r&&r.biayaStd)||{};document.getElementById('mr-kap').value=s.kap||4;
+  (s.lines||[]).forEach(function(x){biayaAddRow(x)});biayaFormPreview();}
+/* ---- halaman master Standar Biaya (Owner) ---- */
+function biayaSet(list,i,f,v,num){var o=list?biayaCfg[list][i]:biayaCfg;o[f]=num?(parseFloat(v)||0):v;biayaSave();biayaRender();}
+function biayaAddItem(list){var o={id:'x'+Date.now(),nama:''};if(list==='pekerja')o.gaji=0;
+  if(list==='alat'){o.watt=0;o.harga=0;o.umurJam=1000;}if(list==='habis'){o.harga=0;o.isi=1;}
+  biayaCfg[list].push(o);biayaSave();biayaRender();}
+function biayaDelItem(list,i){if(!confirm('Hapus baris ini? Template resep yang memakainya akan dihitung Rp 0 untuk baris tsb.'))return;biayaCfg[list].splice(i,1);biayaSave();biayaRender();}
+function biayaRender(){var h=document.getElementById('biaya-isi');if(!h)return;var c=biayaCfg;
+  function inp(list,i,f,v,w,num){return '<input style="width:'+w+'" '+(num?'type="number" step="any" ':'')+'value="'+escHtml(String(v==null?'':v))+'" onchange="biayaSet('+(list?"'"+list+"'":'null')+','+i+",'"+f+"',this.value,"+(num?1:0)+')">';}
+  function card(t,body,add){return '<div class="card" style="margin-bottom:14px"><div class="card-head"><span style="font-weight:500;font-size:12px">'+t+'</span>'+(add?'<button class="btn sm" onclick="biayaAddItem(\''+add+'\')">+ Tambah</button>':'')+'</div><div class="card-body">'+body+'</div></div>';}
+  var gasPj=(c.gasHarga||0)/(c.gasJam||1);
+  h.innerHTML='<div style="font-size:11px;color:var(--text-muted);margin-bottom:10px">Harga dasar untuk menghitung biaya standar di Resep Master. Perubahan di sini hanya memengaruhi rencana produksi yang dibuat sesudahnya.</div>'+
+  card('Tarif dasar','<div class="field-row3"><div class="field"><label>Harga 1 tabung gas (Rp)</label>'+inp(null,0,'gasHarga',c.gasHarga,'100%',1)+'</div><div class="field"><label>1 tabung habis berapa jam</label>'+inp(null,0,'gasJam',c.gasJam,'100%',1)+'</div><div class="field"><label>Gas per jam</label><div style="padding:8px 0;font-weight:500">'+fmt(gasPj)+'</div></div></div>'+
+    '<div class="field-row3"><div class="field"><label>Tarif listrik per kWh (Rp)</label>'+inp(null,0,'listrikKwh',c.listrikKwh,'100%',1)+'</div><div class="field"><label>Jam kerja per bulan</label>'+inp(null,0,'jamKerja',c.jamKerja,'100%',1)+'</div></div>')+
+  card('Tenaga kerja (gaji per orang)',(c.pekerja.length?'<table style="width:100%;font-size:11px"><tr><th align="left">Nama / posisi</th><th align="left">Gaji per bulan (Rp)</th><th align="right">Per menit</th><th></th></tr>'+c.pekerja.map(function(p,i){return '<tr><td>'+inp('pekerja',i,'nama',p.nama,'95%')+'</td><td>'+inp('pekerja',i,'gaji',p.gaji,'140px',1)+'</td><td align="right">'+fmt(p.gaji/(c.jamKerja||173)/60)+'</td><td><button class="del-btn" onclick="biayaDelItem(\'pekerja\','+i+')">×</button></td></tr>'}).join('')+'</table>':'<div class="empty-state" style="padding:10px">Belum ada tenaga kerja</div>'),'pekerja')+
+  card('Alat (mixer, oven, dll)',(c.alat.length?'<table style="width:100%;font-size:11px"><tr><th align="left">Alat</th><th align="left">Daya (watt)</th><th align="left">Harga alat (Rp)</th><th align="left">Umur pakai (jam)</th><th align="right">Per menit</th><th></th></tr>'+c.alat.map(function(a,i){return '<tr><td>'+inp('alat',i,'nama',a.nama,'95%')+'</td><td>'+inp('alat',i,'watt',a.watt,'80px',1)+'</td><td>'+inp('alat',i,'harga',a.harga,'110px',1)+'</td><td>'+inp('alat',i,'umurJam',a.umurJam,'80px',1)+'</td><td align="right">'+fmt(biayaLineCost({k:'alat',ref:a.id,n:1}))+'</td><td><button class="del-btn" onclick="biayaDelItem(\'alat\','+i+')">×</button></td></tr>'}).join('')+'</table><div style="font-size:10px;color:var(--text-muted);margin-top:6px">Per menit = listrik (watt × tarif) + penyusutan (harga ÷ umur pakai).</div>':'<div class="empty-state" style="padding:10px">Belum ada alat</div>'),'alat')+
+  card('Bahan habis pakai (sarung tangan, haircap, celemek, paper bag, dll)',(c.habis.length?'<table style="width:100%;font-size:11px"><tr><th align="left">Nama</th><th align="left">Harga per pack (Rp)</th><th align="left">Isi per pack (pcs)</th><th align="right">Per pcs</th><th></th></tr>'+c.habis.map(function(a,i){return '<tr><td>'+inp('habis',i,'nama',a.nama,'95%')+'</td><td>'+inp('habis',i,'harga',a.harga,'110px',1)+'</td><td>'+inp('habis',i,'isi',a.isi,'80px',1)+'</td><td align="right">'+fmt(a.isi>0?a.harga/a.isi:0)+'</td><td><button class="del-btn" onclick="biayaDelItem(\'habis\','+i+')">×</button></td></tr>'}).join('')+'</table>':'<div class="empty-state" style="padding:10px">Belum ada bahan habis pakai</div>'),'habis');}
+(function(){function init(){
+  var nr=document.getElementById('nav-resep'),ps=document.getElementById('page-setting');
+  if(nr&&!document.getElementById('nav-biaya'))nr.insertAdjacentHTML('afterend','<button class="nav-item" id="nav-biaya" onclick="goTo(\'biaya\',this)"'+(currentRole==='owner'?'':' style="display:none"')+'><i class="ti ti-calculator" aria-hidden="true"></i>Standar Biaya</button>');
+  if(ps&&!document.getElementById('page-biaya'))ps.insertAdjacentHTML('afterend','<div class="page" id="page-biaya"><div id="biaya-isi"></div></div>');}
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init);else init();})();
+</script>
 </body>
 </html>
