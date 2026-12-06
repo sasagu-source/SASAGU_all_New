@@ -239,12 +239,12 @@
       cb(out);
     }
     onSnapshot(colProduk, snap=>{
-      window.wmsSetSyncState(!snap.metadata.fromCache,'produk',snap.metadata.fromCache);
+      window.wmsSetSyncState(true,'produk',snap.metadata.fromCache);
       const out=[]; snap.forEach(d=>out.push({id:d.id, ...d.data()}));
       _produk = out; _gotProduk = true; emit();
     }, err=>{window.wmsSetSyncState(false,'produk');console.error('listen produk',err);});
     onSnapshot(colSuppliers, snap=>{
-      window.wmsSetSyncState(!snap.metadata.fromCache,'suppliers',snap.metadata.fromCache);
+      window.wmsSetSyncState(true,'suppliers',snap.metadata.fromCache);
       const out=[]; snap.forEach(d=>out.push({id:d.id, ...d.data()}));
       _suppliers = out; _gotSuppliers = true; emit();
     }, err=>{window.wmsSetSyncState(false,'suppliers');console.error('listen suppliers',err);});
@@ -254,34 +254,34 @@
   // WMS cuma dengarkan realtime supaya nama/alamat/telepon penerima
   // selalu versi terbaru begitu diedit/dibuat di POS, tanpa refresh manual.
   window.wmsListenCustomers = (cb) => onSnapshot(colCustomers, snap=>{
-      window.wmsSetSyncState(!snap.metadata.fromCache,'customers',snap.metadata.fromCache);
+      window.wmsSetSyncState(true,'customers',snap.metadata.fromCache);
     const out=[]; snap.forEach(d=>out.push({id:d.id, ...d.data()})); cb(out);
   }, err=>{window.wmsSetSyncState(false,'customers');console.error('listen customers',err);});
 
   window.wmsListenStock = (cb) => onSnapshot(colStock, snap=>{
-      window.wmsSetSyncState(!snap.metadata.fromCache,'stock',snap.metadata.fromCache);
+      window.wmsSetSyncState(true,'stock',snap.metadata.fromCache);
     const out=[]; snap.forEach(d=>out.push({id:d.id, ...d.data()})); cb(out);
   }, err=>{window.wmsSetSyncState(false,'stock');console.error('listen stock',err);});
 
   window.wmsListenRacks = (cb) => onSnapshot(colRacks, snap=>{
-      window.wmsSetSyncState(!snap.metadata.fromCache,'racks',snap.metadata.fromCache);
+      window.wmsSetSyncState(true,'racks',snap.metadata.fromCache);
     const out=[]; snap.forEach(d=>out.push({id:d.id, ...d.data()})); cb(out);
   }, err=>{window.wmsSetSyncState(false,'racks');console.error('listen racks',err);});
 
   window.wmsListenRackStock = (cb) => onSnapshot(colRackStock, snap=>{
-      window.wmsSetSyncState(!snap.metadata.fromCache,'rack_stock',snap.metadata.fromCache);
+      window.wmsSetSyncState(true,'rack_stock',snap.metadata.fromCache);
     const out=[]; snap.forEach(d=>out.push({id:d.id, ...d.data()})); cb(out);
   }, err=>{window.wmsSetSyncState(false,'rack_stock');console.error('listen rack_stock',err);});
 
   window.wmsListenInbound = (cb) => onSnapshot(
     query(colInbound, where('status','==','pending')),
-    snap=>{ window.wmsSetSyncState(!snap.metadata.fromCache,'inbound',snap.metadata.fromCache); const out=[]; snap.forEach(d=>out.push({id:d.id, ...d.data()})); cb(out); },
+    snap=>{ window.wmsSetSyncState(true,'inbound',snap.metadata.fromCache); const out=[]; snap.forEach(d=>out.push({id:d.id, ...d.data()})); cb(out); },
     err=>{window.wmsSetSyncState(false,'inbound');console.error('listen inbound',err);}
   );
 
   window.wmsListenOutbound = (cb) => onSnapshot(
     query(colOutbound, where('status','in',['pending','packed'])),
-    snap=>{ window.wmsSetSyncState(!snap.metadata.fromCache,'outbound',snap.metadata.fromCache); const out=[]; snap.forEach(d=>out.push({id:d.id, ...d.data()})); cb(out); },
+    snap=>{ window.wmsSetSyncState(true,'outbound',snap.metadata.fromCache); const out=[]; snap.forEach(d=>out.push({id:d.id, ...d.data()})); cb(out); },
     err=>{window.wmsSetSyncState(false,'outbound');console.error('listen outbound',err);}
   );
 
@@ -292,29 +292,29 @@
   // renderHandoverHistory di script non-module).
   window.wmsListenHandoverHistory = (cb) => onSnapshot(
     query(colOutbound, where('status','==','done')),
-    snap=>{ window.wmsSetSyncState(!snap.metadata.fromCache,'handover_history',snap.metadata.fromCache); const out=[]; snap.forEach(d=>out.push({id:d.id, ...d.data()})); cb(out); },
+    snap=>{ window.wmsSetSyncState(true,'handover_history',snap.metadata.fromCache); const out=[]; snap.forEach(d=>out.push({id:d.id, ...d.data()})); cb(out); },
     err=>{window.wmsSetSyncState(false,'handover_history');console.error('listen handover history',err);}
   );
 
   window.wmsListenMovements = (cb) => onSnapshot(
     query(colMovements, orderBy('createdAt','desc'), limit(150)),
-    snap=>{ window.wmsSetSyncState(!snap.metadata.fromCache,'movements',snap.metadata.fromCache); const out=[]; snap.forEach(d=>out.push({id:d.id, ...d.data()})); cb(out); },
+    snap=>{ window.wmsSetSyncState(true,'movements',snap.metadata.fromCache); const out=[]; snap.forEach(d=>out.push({id:d.id, ...d.data()})); cb(out); },
     err=>{window.wmsSetSyncState(false,'movements');console.error('listen movements',err);}
   );
 
   window.wmsListenPackingStandards = (cb) => onSnapshot(colPackingStandards, snap=>{
-      window.wmsSetSyncState(!snap.metadata.fromCache,'packing_standards',snap.metadata.fromCache);
+      window.wmsSetSyncState(true,'packing_standards',snap.metadata.fromCache);
     const out={}; snap.forEach(d=>{ out[d.id] = { id:d.id, ...d.data() }; }); cb(out);
   }, err=>{window.wmsSetSyncState(false,'packing_standards');console.error('listen packing_standards',err);});
 
   window.wmsListenPackagingMaterials = (cb) => onSnapshot(colPackagingMaterials, snap=>{
-      window.wmsSetSyncState(!snap.metadata.fromCache,'packing_materials',snap.metadata.fromCache);
+      window.wmsSetSyncState(true,'packing_materials',snap.metadata.fromCache);
     const out=[]; snap.forEach(d=>out.push({id:d.id, ...d.data()}));
     out.sort((a,b)=>String(a.nama||'').localeCompare(String(b.nama||''),'id')); cb(out);
   }, err=>{window.wmsSetSyncState(false,'packing_materials');console.error('listen packing_materials',err);});
   window.wmsListenPackagingMovements = (cb) => onSnapshot(
     query(colPackagingMovements, orderBy('createdAt','desc'), limit(200)),
-    snap=>{ window.wmsSetSyncState(!snap.metadata.fromCache,'packing_movements',snap.metadata.fromCache); const out=[]; snap.forEach(d=>out.push({id:d.id, ...d.data()})); cb(out); },
+    snap=>{ window.wmsSetSyncState(true,'packing_movements',snap.metadata.fromCache); const out=[]; snap.forEach(d=>out.push({id:d.id, ...d.data()})); cb(out); },
     err=>{window.wmsSetSyncState(false,'packing_movements');console.error('listen packing_movements',err);}
   );
 
@@ -559,7 +559,7 @@
   const docRutePicking = doc(db, 'warehouse_settings', 'rute_picking');
   const _bersih = (x)=>JSON.parse(JSON.stringify(x==null?null:x));
   window.wmsListenRute = (cb) => onSnapshot(docRutePicking, snap=>{
-    window.wmsSetSyncState(!snap.metadata.fromCache,'rute_picking',snap.metadata.fromCache);
+    window.wmsSetSyncState(true,'rute_picking',snap.metadata.fromCache);
     cb(snap.exists()?snap.data():{});
   }, err=>{window.wmsSetSyncState(false,'rute_picking');console.error('listen rute_picking',err);});
   window.wmsSaveRute = async function(zonaOrder, serpentine, petugas){
@@ -1013,6 +1013,35 @@
 </script>
 
 <style>
+
+/* ========== PEMISAHAN TEMPLATE & INVENTARIS ========== */
+.pack-editor-section{margin:18px 0 10px;padding:12px 14px;border:1px solid #2A3445;border-radius:10px;background:#111722}
+.pack-editor-section h4{font-size:13px;color:#E8EAF0;margin-bottom:4px}
+.pack-editor-section p{font-size:11px;color:#8791A3;line-height:1.5}
+/* ========== INVENTARIS PACKAGING ========== */
+.pack-stock-metrics{grid-template-columns:repeat(4,minmax(0,1fr));margin:18px 0}
+.pack-stock-toolbar{display:flex;gap:10px;align-items:center;margin:0 0 14px;max-width:640px}
+.pack-stock-toolbar input{flex:1;min-width:180px}
+.pack-stock-toolbar select{width:190px;max-width:42%}
+.pack-table-head{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;color:#7F8797;font-size:12px;margin:4px 0 10px}
+.pack-stock-table table{min-width:850px}
+.pack-stock-table th{background:#191E2A;color:#8791A3;padding:12px 14px}
+.pack-stock-table td{padding:13px 14px}
+.pack-item-name{display:flex;align-items:center;gap:10px;min-width:170px}
+.pack-item-icon{display:grid;place-items:center;width:34px;height:34px;border-radius:10px;background:#202838;font-size:17px;flex:none}
+.pack-item-name b{display:block;color:#F0F2F5;font-size:13px}
+.pack-item-name small{display:block;color:#7F8797;font-size:11px;margin-top:3px}
+.pack-stock-number{font-size:16px;color:#F0F2F5}
+.pack-unit{font-size:11px;color:#8B93A3}
+.pack-actions{display:flex;gap:6px;white-space:nowrap}
+.pack-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:8px;padding:32px 16px;border:1px dashed #343B4B;border-radius:12px;color:#9AA3B2}
+.pack-empty b{color:#E8EAF0;font-size:14px}
+.pack-empty span{font-size:12px;max-width:420px;line-height:1.5}
+.pack-empty .btn{margin-top:5px}
+.pack-positive{color:#20C997!important;font-weight:600}
+.pack-negative{color:#F16B6B!important;font-weight:600}
+@media(max-width:760px){.pack-stock-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.pack-stock-toolbar{align-items:stretch;flex-direction:column}.pack-stock-toolbar select{width:100%;max-width:none}.pack-table-head span:last-child{display:none}}
+
 /* ========== RESET & BASE (tema dipertahankan sama seperti WMS lama) ========== */
 *{box-sizing:border-box;margin:0;padding:0}
 body{font-family:'Segoe UI',system-ui,sans-serif;background:#0F1117;color:#E8E6E0;font-size:14px;min-height:100vh}
@@ -1296,7 +1325,8 @@ tr:hover td{background:#141720}
   <button onclick="gotoPage('rak',this)">🗄️ Peta Rak</button>
   <button onclick="gotoPage('stok',this)">📋 Produk &amp; Stok</button>
   <button onclick="gotoPage('riwayat',this)">🔍 Riwayat</button>
-  <button onclick="gotoPage('kemasan',this)">📦 Kemasan</button>
+  <button onclick="gotoPage('kemasan',this)">🧩 Template Packaging</button>
+  <button onclick="gotoPage('stok-kemasan',this)">📦 Stok Packaging</button>
   <button id="nav-user" onclick="gotoPage('user',this)" style="display:none">👤 User</button>
   <button id="nav-setting" onclick="gotoPage('setting',this)" style="display:none">⚙️ Setting</button>
   <span class="sync-badge"><span class="sync-dot"></span><span id="sync-status">Sync...</span></span>
@@ -1622,67 +1652,62 @@ tr:hover td{background:#141720}
 <!-- ============ KEMASAN & PENDUKUNG ============ -->
 <div id="page-kemasan" class="page">
   <div class="card">
-    <h2>🔗 Pasangan Pilihan POS ↔ Kemasan</h2>
-    <div class="hint-txt">Saat order masuk dari POS, WMS membaca kemasan yang dipilih kasir lalu memerintahkan petugas mengambil kemasan di bawah ini. Isi dimensi dalam, berat maksimal, dan qty maksimal tiap kemasan supaya WMS bisa menghitung jumlah paket. Jika data belum lengkap, order tetap muncul dan petugas memilih kemasan manual.</div>
+    <h2>🧩 Template Packaging per Pilihan POS</h2>
+    <div class="hint-txt">Atur template kemasan yang digunakan untuk setiap pilihan packaging di POS. Di sini kamu mengatur ukuran dus, bahan penyerta, dan aturan pemakaian. Jumlah persediaan setiap item dipantau terpisah di menu Stok Packaging.</div>
     <div id="km-coverage"></div>
   </div>
-  <div class="card" id="km-bundle-form">
-    <h2>📦 Form Pendaftaran Kemasan & Bahan Pendukung</h2>
-    <div class="hint-txt">Isi kemasan utama terlebih dahulu. Jika membutuhkan bahan pendukung, aktifkan pilihan di bawah. Form bahan pendukung akan muncul di sini. Seluruh data disimpan bersama melalui satu tombol.</div>
-    <h3 style="margin:14px 0 8px">Form 1 — Kemasan Utama</h3>
-    <div class="form-row three">
-      <div class="fld"><label>Nama kemasan utama</label><input id="km-nama" placeholder="Contoh: Dus XL"></div>
-      <div class="fld"><label>Jenis</label><select id="km-jenis"><option value="dus">Dus</option><option value="paperbag">Paperbag</option><option value="kantong_pe">Kantong PE / kresek</option></select></div>
-      <div class="fld"><label>Satuan stok</label><select id="km-satuan"><option value="pcs">pcs</option><option value="lembar">lembar</option><option value="pak">pak</option></select></div>
-    </div>
-    <div class="form-row">
-      <div class="fld"><label>Dipakai untuk pilihan POS</label>
-        <select id="km-untukpos">
-          <option value="">Otomatis menurut jenis (Paperbag → Paper Bag, Kantong PE → Plastik PEX, Dus → Dus tanpa Wrapping)</option>
-          <option value="paper_bag">Paper Bag (pilihan kasir Dalam Kota)</option>
-          <option value="plastik_pex">Kantong Plastik PEX (pilihan kasir Dalam Kota)</option>
-          <option value="dus_polos">Dus tanpa Wrapping (pilihan kasir Dalam Kota)</option>
-          <option value="baku">Template Baku Luar Kota &amp; Export</option>
-        </select>
-        <div class="hint-txt" style="margin-top:4px">Satu pilihan POS boleh punya beberapa ukuran (misal Paper Bag S, M, L). WMS akan memilih ukuran yang paling pas dari yang terdaftar di sini.</div>
+  <div class="card">
+    <div class="card-title-row">
+      <div>
+        <h2>Kelola Template Packaging</h2>
+        <div class="hint-txt" style="margin:5px 0 0">Tambah atau ubah template kemasan utama dan bahan penyertanya. Stok fisik, stok minimum, dan stok masuk dipantau di menu Stok Packaging.</div>
       </div>
-    </div>
-    <div class="form-row three">
-      <div class="fld"><label>Stok awal</label><input id="km-stok" type="number" min="0" step="0.01" value="0"></div>
-      <div class="fld"><label>Stok minimum</label><input id="km-min" type="number" min="0" step="0.01" value="0"></div>
-      <div class="fld"><label>Lokasi penyimpanan</label><input id="km-lokasi" placeholder="Contoh: Gudang kemasan / Rak K-01"></div>
-    </div>
-    <div class="form-row three">
-      <div class="fld"><label>Panjang dalam (cm)</label><input id="km-p" type="number" min="0" step="0.1"></div>
-      <div class="fld"><label>Lebar dalam (cm)</label><input id="km-l" type="number" min="0" step="0.1"></div>
-      <div class="fld"><label>Tinggi dalam (cm)</label><input id="km-t" type="number" min="0" step="0.1"></div>
-    </div>
-    <div class="form-row three">
-      <div class="fld"><label>Berat kosong (gram)</label><input id="km-beratkosong" type="number" min="0" step="1" value="0"></div>
-      <div class="fld"><label>Berat maksimal (gram)</label><input id="km-maxberat" type="number" min="0" step="1"></div>
-      <div class="fld"><label>Kapasitas maksimal (qty)</label><input id="km-maxqty" type="number" min="0" step="1"></div>
-    </div>
-    <div class="fld" style="margin-top:10px">
-      <label style="display:flex;align-items:center;gap:9px"><input id="km-has-support" type="checkbox" style="width:auto" onchange="toggleBundleSupportForm()"> Apakah kemasan utama ini membutuhkan bahan pendukung?</label>
-    </div>
-    <div id="km-bundle-support" style="display:none;margin-top:14px;padding:14px;border:1px solid var(--border,#ddd);border-radius:10px">
-      <h3>Form 2 — Daftar Bahan Pendukung</h3>
-      <div class="hint-txt">Tambahkan seluruh bahan yang digunakan bersama kemasan utama ini. Contoh: wrapping/bubble wrap, lakban, plastik pelindung luar, silica gel, dan stiker fragile. Setiap baris akan menjadi item stok tersendiri.</div>
-      <div id="km-bundle-support-rows"></div>
-      <button class="btn sm" type="button" onclick="tambahBarisStokPendukung()">＋ Tambah bahan pendukung</button>
-    </div>
-    <div style="margin-top:16px;display:flex;align-items:center;gap:12px;flex-wrap:wrap">
-      <button class="btn primary" id="km-save-bundle-btn" type="button" onclick="simpanBundleKemasan()">💾 Simpan Semua</button>
-      <span id="km-save-status" role="status" aria-live="polite" style="font-size:13px"></span>
+      <button class="btn primary" type="button" onclick="openKemasanEditor()">＋ Tambah Template</button>
     </div>
   </div>
+</div>
+
+<!-- ============ STOK PACKAGING: DAFTAR RINGKAS ============ -->
+<div id="page-stok-kemasan" class="page">
   <div class="card">
-    <h2>📊 Stok Bahan Kemasan</h2>
-    <div id="kemasan-stock-table"></div>
+    <div class="card-title-row">
+      <div>
+        <h2>📦 Inventaris Packaging</h2>
+        <div class="hint-txt" style="margin:5px 0 0">Pantau persediaan dus, bubble wrap, wrap plastik, lakban, dan seluruh perlengkapan pengemasan. Pengaturan template tetap dikelola di menu Kemasan.</div>
+      </div>
+      <button class="btn primary" type="button" onclick="openKemasanEditor()">＋ Tambah Item Packaging</button>
+    </div>
+    <div class="metrics pack-stock-metrics" id="pack-stock-metrics"></div>
+    <div class="pack-stock-toolbar">
+      <input id="pack-stock-search" type="search" placeholder="Cari nama item atau lokasi..." oninput="renderStokPackagingRingkas()" aria-label="Cari item packaging">
+      <select id="pack-stock-filter" onchange="renderStokPackagingRingkas()" aria-label="Filter stok packaging">
+        <option value="all">Semua item</option>
+        <option value="main">Kemasan utama</option>
+        <option value="support">Bahan pendukung</option>
+        <option value="low">Perlu refill</option>
+        <option value="out">Stok habis</option>
+      </select>
+    </div>
+    <div id="pack-stock-overview"></div>
   </div>
   <div class="card">
-    <h2>🧾 Riwayat Perubahan & Pemakaian</h2>
-    <div id="kemasan-history-table"></div>
+    <div class="card-title-row"><h2>🧾 Riwayat Pergerakan Packaging</h2><span class="badge gray">100 aktivitas terakhir</span></div>
+    <div id="pack-stock-history"></div>
+  </div>
+</div>
+
+<!-- ===== MODAL TAMBAH STOK PACKAGING ===== -->
+<div class="modal-bg" id="modal-refill-packaging" style="display:none">
+  <div class="modal" style="max-width:480px">
+    <h3>＋ Tambah Stok Packaging</h3>
+    <input type="hidden" id="pack-refill-id">
+    <div class="fld"><label>Nama item</label><input id="pack-refill-name" readonly></div>
+    <div class="fld"><label>Jumlah stok masuk *</label><input id="pack-refill-qty" type="number" min="0.01" step="0.01" placeholder="Contoh: 100"></div>
+    <div class="fld"><label>Keterangan / nomor nota *</label><input id="pack-refill-note" placeholder="Contoh: Pembelian stok Desember"></div>
+    <div class="modal-footer">
+      <button class="btn" type="button" onclick="closeModal('modal-refill-packaging')">Batal</button>
+      <button class="btn primary" id="pack-refill-save" type="button" onclick="simpanRefillPackaging()">Simpan Stok</button>
+    </div>
   </div>
 </div>
 
@@ -1708,9 +1733,9 @@ tr:hover td{background:#141720}
     <h3 id="kx-judul">📦 Kemasan</h3>
     <input type="hidden" id="kx-id">
     <div class="form-row three">
-      <div class="fld"><label>Nama kemasan *</label><input id="kx-nama" placeholder="Contoh: Paper Bag M"></div>
-      <div class="fld"><label>Jenis</label><select id="kx-jenis"><option value="dus">Dus</option><option value="paperbag">Paperbag</option><option value="kantong_pe">Kantong PE / kresek</option></select></div>
-      <div class="fld"><label>Satuan stok</label><select id="kx-satuan"><option value="pcs">pcs</option><option value="lembar">lembar</option><option value="pak">pak</option></select></div>
+      <div class="fld"><label>Nama item *</label><input id="kx-nama" placeholder="Contoh: Paper Bag M"></div>
+      <div class="fld"><label>Jenis</label><select id="kx-jenis"><option value="dus">Dus</option><option value="paperbag">Paperbag</option><option value="kantong_pe">Kantong PE / kresek</option><option value="bubble_wrap">Bubble wrap</option><option value="wrapping_box">Wrapping box</option><option value="lakban">Lakban</option><option value="plastik_luar">Plastik pelindung luar</option><option value="pengganjal">Pengganjal / void fill</option><option value="silica_gel">Silica gel</option><option value="sticker_fragile">Stiker fragile</option></select></div>
+      <div class="fld"><label>Satuan stok</label><select id="kx-satuan"><option value="pcs">pcs</option><option value="lembar">lembar</option><option value="pak">pak</option><option value="roll">roll</option><option value="meter">meter</option></select></div>
     </div>
     <div class="fld"><label>Dipakai untuk pilihan POS</label>
       <select id="kx-pos">
@@ -1730,6 +1755,10 @@ tr:hover td{background:#141720}
       <div class="fld"><label>Berat kosong (gram)</label><input id="kx-tare" type="number" min="0" step="1" value="0"></div>
       <div class="fld"><label>Berat maksimal (gram)</label><input id="kx-maxberat" type="number" min="0" step="1"></div>
       <div class="fld"><label>Kapasitas maksimal (qty)</label><input id="kx-maxqty" type="number" min="0" step="1"></div>
+    </div>
+    <div class="pack-editor-section">
+      <h4>Data Inventaris</h4>
+      <p>Saldo stok dikelola di menu Stok Packaging. Bagian ini hanya mengatur batas minimum dan lokasi penyimpanan.</p>
     </div>
     <div class="form-row three">
       <div class="fld" id="kx-stok-wrap"><label>Stok awal</label><input id="kx-stok" type="number" min="0" step="0.01" value="0"></div>
@@ -1847,8 +1876,8 @@ var WMS_ACCOUNTS = [
 ];
 var WMS_ROLES = ['Kepala Gudang','Staff Gudang'];
 var ALLOWED_PAGES = {
-  'Kepala Gudang': ['dashboard','outbound','kurir','inbound','rak','stok','riwayat','kemasan','user','setting'],
-  'Staff Gudang':  ['dashboard','outbound','kurir','inbound','rak','stok','riwayat','kemasan']
+  'Kepala Gudang': ['dashboard','outbound','kurir','inbound','rak','stok','riwayat','kemasan','stok-kemasan','user','setting'],
+  'Staff Gudang':  ['dashboard','outbound','kurir','inbound','rak','stok','riwayat','kemasan','stok-kemasan']
 };
 var currentSession = null;
 
@@ -1977,9 +2006,9 @@ function initApp(){
   window.wmsListenMovements(function(list){ STATE.movements = list; renderRiwayat(); renderDashboard(); });
   window.wmsListenHandoverHistory(function(list){ STATE.handoverHistory = list; renderHandoverHistory(); });
   window.wmsListenPackingStandards(function(map){ STATE.packingStandards = map; renderPackingStandardSetting(); });
-  window.wmsListenPackagingMaterials(function(list){ STATE.packagingMaterials=list; renderKemasan(); renderOutboundList(); if(_labelOrder) renderPackingPlan(_labelOrder); if(_pickingOrder) renderPickingPackingSummary(); });
+  window.wmsListenPackagingMaterials(function(list){ STATE.packagingMaterials=list; renderKemasan(); renderStokPackagingRingkas(); renderOutboundList(); if(_labelOrder) renderPackingPlan(_labelOrder); if(_pickingOrder) renderPickingPackingSummary(); });
   window.wmsListenRute(function(d){ STATE.rute = d||{}; renderRuteSetting(); });
-  window.wmsListenPackagingMovements(function(list){ STATE.packagingMovements=list; renderKemasanHistory(); });
+  window.wmsListenPackagingMovements(function(list){ STATE.packagingMovements=list; renderKemasanHistory(); renderRiwayatStokPackaging(); });
   window.wmsEnsurePackingStandardsDefault(PACK_CHECKLIST_ITEMS_DEFAULT, PACKING_TIPE_LABEL).catch(function(e){ console.error('gagal seed packing_standards', e); });
 
   renderUserTable();
@@ -3699,9 +3728,9 @@ var KX_METODE_LABEL={per_paket:'tetap / paket',bubble_wrap:'luas permukaan',lakb
 function kxChipPenyerta(r){
   var m=(STATE.packagingMaterials||[]).find(function(x){return x.id===r.materialId;});
   if(!m) return '<span class="badge gray" title="Bahan sudah dihapus">⚠️ '+kxH(r.nama||'?')+' (tidak ditemukan)</span>';
-  var habis=Number(m.stok)<=0, off=m.aktif===false;
+  var off=m.aktif===false;
   var ket=(r.metodeHitung==='bubble_wrap'||r.metodeHitung==='lakban')?KX_METODE_LABEL[r.metodeHitung]:((Number(r.qtyPerPackage)||1)+' '+kxH(m.satuan||'pcs')+'/paket');
-  return '<span class="badge '+(off?'gray':(habis?'red':'blue'))+'" title="Stok: '+(Number(m.stok)||0)+' '+kxH(m.satuan||'pcs')+'">'+(IKON_PENYERTA[m.jenis]||'🧰')+' '+kxH(m.nama)+' · '+ket+(habis&&!off?' · stok habis':'')+'</span>';
+  return '<span class="badge '+(off?'gray':'blue')+'" title="Aturan pemakaian template">'+(IKON_PENYERTA[m.jenis]||'🧰')+' '+kxH(m.nama)+' · '+ket+'</span>';
 }
 function renderKemasanCoverage(){
   var el=document.getElementById('km-coverage'); if(!el) return;
@@ -3716,7 +3745,7 @@ function renderKemasanCoverage(){
       return '<div style="padding:9px 0;border-bottom:1px dashed #394150">'+
         '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><span><b>'+kxH(m.nama)+'</b> '+(lengkap?'✅':'⚠️ lengkapi data')+'</span>'+
         '<button class="btn sm" type="button" onclick=\'openKemasanEditor('+esc(m.id)+')\'>✏️ Edit</button></div>'+
-        '<div class="mini" style="margin:3px 0 6px">'+dims+(Number(m.maxBeratGram)>0?' · maks '+m.maxBeratGram+' gr':'')+(Number(m.maxQty)>0?' · maks '+m.maxQty+' qty':'')+' · stok '+(Number(m.stok)||0)+' '+kxH(m.satuan||'pcs')+'</div>'+
+        '<div class="mini" style="margin:3px 0 6px">'+dims+(Number(m.maxBeratGram)>0?' · maks '+m.maxBeratGram+' gr':'')+(Number(m.maxQty)>0?' · maks '+m.maxQty+' qty':'')+'</div>'+
         '<div style="display:flex;gap:5px;flex-wrap:wrap">'+chips+'</div></div>';
     }).join('')||'<span style="color:#FFB547">Belum ada kemasan terdaftar</span>';
     return '<tr><td><b>'+POS_KEMASAN_LABEL[k]+'</b></td><td>'+(k==='baku'?'Luar Kota &amp; Export':'Dalam Kota')+'</td><td>'+isi+'</td>'+
@@ -3839,16 +3868,80 @@ async function kxNonaktifkan(){
   catch(e){ toast('Gagal: '+(e.message||e),'err'); }
 }
 function renderKemasan(){
+  // Halaman Kemasan berfokus pada template dan aturan pemakaian.
+  // Inventaris dan saldo stok ditampilkan terpisah di halaman Stok Packaging.
   renderKemasanCoverage();
   isiPilihanKemasanUtama();
-  var el=document.getElementById('kemasan-stock-table');if(!el)return;
-  var list=STATE.packagingMaterials||[];
-  el.innerHTML='<div class="tbl-wrap"><table><thead><tr><th>Nama</th><th>Jenis</th><th>Stok</th><th>Min.</th><th>Lokasi stok</th><th>Aturan kapasitas (bisa diedit)</th><th>Perubahan stok</th></tr></thead><tbody>'+list.map(function(m){
-    var dims=[m.panjangDalamCm,m.lebarDalamCm,m.tinggiDalamCm].every(function(x){return Number(x)>0;})?[m.panjangDalamCm+'×'+m.lebarDalamCm+'×'+m.tinggiDalamCm+' cm']: '—';
-    var low=Number(m.stok)<Number(m.stokMinimum||0);
-    return '<tr><td><b>'+m.nama+'</b>'+(m.untukPOS?'<div class="mini">🔗 '+(POS_KEMASAN_LABEL[m.untukPOS]||m.untukPOS)+'</div>':'')+'<div style="font-size:11px;color:#6B7280">'+(m.autoUse?'otomatis × '+(m.qtyPerPackage||1)+' / paket':'pemakaian manual')+'</div></td><td>'+m.jenis+'</td><td><b style="color:'+(low?'#FF5252':'#00E59B')+'">'+(Number(m.stok)||0)+' '+(m.satuan||'pcs')+'</b></td><td>'+(m.stokMinimum||0)+'</td><td>'+(m.lokasiPenyimpanan||'Belum ditentukan')+'</td><td><div style="display:grid;grid-template-columns:repeat(3,minmax(54px,1fr));gap:4px;min-width:250px"><input id="km-edit-p-'+m.id+'" type="number" step="0.1" placeholder="P cm" value="'+(m.panjangDalamCm||'')+'"><input id="km-edit-l-'+m.id+'" type="number" step="0.1" placeholder="L cm" value="'+(m.lebarDalamCm||'')+'"><input id="km-edit-t-'+m.id+'" type="number" step="0.1" placeholder="T cm" value="'+(m.tinggiDalamCm||'')+'"><input id="km-edit-berat-'+m.id+'" type="number" placeholder="Maks gr" value="'+(m.maxBeratGram||'')+'"><input id="km-edit-tare-'+m.id+'" type="number" placeholder="Berat kosong gr" value="'+(m.beratKosongGram||0)+'"><input id="km-edit-qty-'+m.id+'" type="number" placeholder="Maks qty" value="'+(m.maxQty||'')+'"><label><input id="km-edit-auto-'+m.id+'" type="checkbox" style="width:auto" '+(m.autoUse?'checked':'')+'>Auto</label><input id="km-edit-qpp-'+m.id+'" type="number" step="0.1" placeholder="Qty/paket" value="'+(m.qtyPerPackage||1)+'"><select id="km-edit-mode-'+m.id+'"><option value="per_paket" '+((m.metodeHitung||'per_paket')==='per_paket'?'selected':'')+'>Tetap/paket</option><option value="bubble_wrap" '+(m.metodeHitung==='bubble_wrap'?'selected':'')+'>Bubble wrap</option><option value="lakban" '+(m.metodeHitung==='lakban'?'selected':'')+'>Lakban</option></select><input id="km-edit-roll-'+m.id+'" type="number" step="0.1" placeholder="Lebar roll cm" value="'+(m.lebarRollCm||'')+'"><input id="km-edit-layer-'+m.id+'" type="number" step="1" placeholder="Lapisan/lilitan" value="'+(m.lapisan||1)+'"><input id="km-edit-waste-'+m.id+'" type="number" step="1" placeholder="Cadangan %" value="'+(m.wastePct||0)+'">'+kemasanPOSSelectHtml(m)+'<button class="btn sm" onclick=\'simpanAturanKemasan('+esc(m.id)+')\'>Simpan aturan</button></div></td><td><div style="display:flex;gap:5px;min-width:190px"><input id="km-delta-'+m.id+'" type="number" step="0.1" placeholder="+/- qty" style="width:82px"><input id="km-alasan-'+m.id+'" placeholder="Alasan" style="width:90px"><button class="btn sm" onclick=\'ubahStokKemasan('+esc(m.id)+')\'>Simpan</button></div></td></tr>';
-  }).join('')+'</tbody></table></div>'+(list.length?'':'<div class="hint-txt">Belum ada bahan kemasan. Daftarkan master di atas terlebih dahulu.</div>');
 }
+function renderStokPackagingRingkas(){
+  var el=document.getElementById('pack-stock-overview'); if(!el)return;
+  var all=(STATE.packagingMaterials||[]).filter(function(m){return m.aktif!==false;});
+  var supportParent={};
+  all.forEach(function(m){(m.supportingMaterials||[]).forEach(function(x){if(x.materialId)supportParent[x.materialId]=m.nama||'Kemasan utama';});});
+  var isSupport=function(m){return !!supportParent[m.id]||JENIS_PENYERTA.some(function(j){return j[0]===m.jenis;});};
+  var total=all.length, habis=all.filter(function(m){return Number(m.stok)<=0;}).length;
+  var refill=all.filter(function(m){var st=Number(m.stok)||0,min=Number(m.stokMinimum)||0;return st>0&&st<min;}).length;
+  var aman=total-habis-refill;
+  var metrics=document.getElementById('pack-stock-metrics');
+  if(metrics) metrics.innerHTML='<div class="metric"><div class="label">Total item aktif</div><div class="value">'+total+'</div><div class="sub">Master packaging terdaftar</div></div>'+
+    '<div class="metric blue"><div class="label">Stok aman</div><div class="value">'+aman+'</div><div class="sub">Di atas batas minimum</div></div>'+
+    '<div class="metric amber"><div class="label">Perlu refill</div><div class="value">'+refill+'</div><div class="sub">Di bawah stok minimum</div></div>'+
+    '<div class="metric red"><div class="label">Stok habis</div><div class="value">'+habis+'</div><div class="sub">Saldo nol atau kurang</div></div>';
+  if(!all.length){el.innerHTML='<div class="pack-empty"><b>Belum ada item packaging</b><span>Tambahkan dus, bubble wrap, wrap plastik, lakban, atau perlengkapan kemasan lainnya.</span><button class="btn primary" type="button" onclick="openKemasanEditor()">＋ Tambah Item Pertama</button></div>';return;}
+  var search=(document.getElementById('pack-stock-search')||{}).value||'';
+  var filter=(document.getElementById('pack-stock-filter')||{}).value||'all';
+  var q=search.toLowerCase().trim();
+  var list=all.filter(function(m){
+    var st=Number(m.stok)||0,min=Number(m.stokMinimum)||0,support=isSupport(m);
+    if(q && [m.nama,m.jenis,m.lokasiPenyimpanan].join(' ').toLowerCase().indexOf(q)<0)return false;
+    if(filter==='main'&&support)return false;
+    if(filter==='support'&&!support)return false;
+    if(filter==='low'&&!(st>0&&st<min))return false;
+    if(filter==='out'&&st>0)return false;
+    return true;
+  });
+  var labels={dus:'Dus',paperbag:'Paper bag',kantong_pe:'Kantong plastik',bubble_wrap:'Bubble wrap',wrapping_box:'Wrap box',lakban:'Lakban',plastik_luar:'Wrap plastik',pengganjal:'Pengganjal',silica_gel:'Silica gel',sticker_fragile:'Stiker fragile'};
+  if(!list.length){el.innerHTML='<div class="pack-empty"><b>Tidak ada item yang cocok</b><span>Coba ubah kata pencarian atau filter inventaris.</span></div>';return;}
+  el.innerHTML='<div class="pack-table-head"><span>Menampilkan <b>'+list.length+'</b> dari '+total+' item</span><span>Stok diperbarui otomatis saat proses packing</span></div>'+
+    '<div class="tbl-wrap pack-stock-table"><table><thead><tr><th>Item Packaging</th><th>Kategori</th><th>Stok tersedia</th><th>Stok minimum</th><th>Lokasi</th><th>Status</th><th>Aksi</th></tr></thead><tbody>'+list.map(function(m){
+      var st=Number(m.stok)||0,min=Number(m.stokMinimum)||0,support=isSupport(m);
+      var status=st<=0?'<span class="badge red">Habis</span>':(st<min?'<span class="badge amber">Perlu refill</span>':'<span class="badge green">Aman</span>');
+      return '<tr><td><div class="pack-item-name"><span class="pack-item-icon">'+(IKON_PENYERTA[m.jenis]|| (m.jenis==='dus'?'📦':'🧰'))+'</span><span><b>'+kxH(m.nama||'-')+'</b><small>'+kxH(labels[m.jenis]||m.jenis||'Packaging')+'</small></span></div></td>'+ 
+        '<td><span class="badge '+(support?'blue':'gray')+'">'+(support?'Bahan pendukung':'Kemasan utama')+'</span></td>'+ 
+        '<td><b class="pack-stock-number">'+st+'</b> <span class="pack-unit">'+kxH(m.satuan||'pcs')+'</span></td>'+ 
+        '<td>'+min+' <span class="pack-unit">'+kxH(m.satuan||'pcs')+'</span></td>'+ 
+        '<td>'+kxH(m.lokasiPenyimpanan||'Belum ditentukan')+'</td><td>'+status+'</td>'+ 
+        '<td><div class="pack-actions"><button class="btn sm" type="button" onclick="openKemasanEditor('+esc(m.id)+')">Edit</button><button class="btn sm primary" type="button" onclick="bukaRefillPackaging('+esc(m.id)+')">＋ Stok</button></div></td></tr>';
+    }).join('')+'</tbody></table></div>';
+}
+function bukaRefillPackaging(id){
+  var m=(STATE.packagingMaterials||[]).find(function(x){return x.id===id;});
+  if(!m){toast('Item packaging tidak ditemukan.','err');return;}
+  document.getElementById('pack-refill-id').value=m.id;
+  document.getElementById('pack-refill-name').value=m.nama||'';
+  document.getElementById('pack-refill-qty').value='';
+  document.getElementById('pack-refill-note').value='';
+  openModal('modal-refill-packaging');
+}
+async function simpanRefillPackaging(){
+  var id=document.getElementById('pack-refill-id').value;
+  var qEl=document.getElementById('pack-refill-qty'),nEl=document.getElementById('pack-refill-note');
+  var qty=Number(qEl.value),alasan=(nEl.value||'').trim();
+  if(!Number.isFinite(qty)||qty<=0){toast('Jumlah stok masuk harus lebih dari 0.','err');qEl.focus();return;}
+  if(!alasan){toast('Keterangan atau nomor nota wajib diisi.','err');nEl.focus();return;}
+  var btn=document.getElementById('pack-refill-save');btn.disabled=true;btn.textContent='Menyimpan...';
+  try{
+    await window.wmsAdjustPackagingStock(id,qty,alasan,currentSession?currentSession.nama:'-');
+    toast('Stok berhasil ditambahkan.');closeModal('modal-refill-packaging');
+  }catch(e){toast('Gagal menambahkan stok: '+(e.message||e),'err');}
+  finally{btn.disabled=false;btn.textContent='Simpan Stok';}
+}
+function renderRiwayatStokPackaging(){
+  var el=document.getElementById('pack-stock-history');if(!el)return;
+  var list=(STATE.packagingMovements||[]).slice(0,100);
+  el.innerHTML=list.length?'<div class="tbl-wrap"><table><thead><tr><th>Waktu</th><th>Item</th><th>Perubahan</th><th>Saldo setelah</th><th>Keterangan</th><th>Petugas</th></tr></thead><tbody>'+list.map(function(m){return '<tr><td>'+kxH(fmtTime(m.createdAt))+'</td><td><b>'+kxH(m.nama||'-')+'</b></td><td class="'+(Number(m.qty)>=0?'pack-positive':'pack-negative')+'">'+(Number(m.qty)>0?'+':'')+kxH(m.qty)+'</td><td>'+(m.saldoSetelah==null?'—':kxH(m.saldoSetelah))+'</td><td>'+kxH(m.invoiceNo||m.keterangan||m.source||'-')+'</td><td>'+kxH(m.petugas||'-')+'</td></tr>';}).join('')+'</tbody></table></div>':'<div class="pack-empty"><b>Belum ada pergerakan stok</b><span>Riwayat stok masuk dan pemakaian otomatis akan muncul di sini.</span></div>';
+}
+
 function renderKemasanHistory(){
   var el=document.getElementById('kemasan-history-table');if(!el)return;
   var list=STATE.packagingMovements||[];
