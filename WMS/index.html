@@ -3911,7 +3911,7 @@ function renderStokPackagingRingkas(){
         '<td><b class="pack-stock-number">'+st+'</b> <span class="pack-unit">'+kxH(m.satuan||'pcs')+'</span></td>'+ 
         '<td>'+min+' <span class="pack-unit">'+kxH(m.satuan||'pcs')+'</span></td>'+ 
         '<td>'+kxH(m.lokasiPenyimpanan||'Belum ditentukan')+'</td><td>'+status+'</td>'+ 
-        '<td><div class="pack-actions"><button class="btn sm" type="button" onclick="openKemasanEditor('+esc(m.id)+')">Edit</button><button class="btn sm primary" type="button" onclick="bukaRefillPackaging('+esc(m.id)+')">＋ Stok</button></div></td></tr>';
+        '<td><div class="pack-actions"><button class="btn sm" type="button" onclick=\'openKemasanEditor('+esc(m.id)+')\'>Edit</button><button class="btn sm primary" type="button" onclick=\'bukaRefillPackaging('+esc(m.id)+')\'>＋ Stok</button></div></td></tr>';
     }).join('')+'</tbody></table></div>';
 }
 function bukaRefillPackaging(id){
