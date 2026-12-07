@@ -1,3 +1,4 @@
+
 <!DOCTYPE html>
 <html>
 <head>
@@ -6473,7 +6474,26 @@ window.SgcT4.bukaModalSimpan = function(id){
   var mi=document.getElementById('t4m-manual-mulai'); if(mi) mi.value=it.waktuMulaiManual||'';
   window.SgcT4.onJenisChange(true);
   window.SgcT4.updateExpiredPenyimpananPreview();
+  var fk=window.SgcT4.faktorGram(it),tw=document.getElementById('t4m-timbang-wrap');
+  if(tw){
+    tw.style.display=(it.sumber==='langsung'&&fk)?'':'none';
+    document.getElementById('t4m-timbang-sat').textContent=String(it.satuan||'gr');
+    document.getElementById('t4m-timbang').value=it.beratTimbang!=null?it.beratTimbang:'';
+    window.SgcT4.onTimbangInput();
+  }
   openModal('modal-t4-simpan');
+};
+/* Jalur langsung (Premix -> Tahap 4): hasil wajib ditimbang. Hanya untuk satuan gr/kg. */
+window.SgcT4.faktorGram=function(it){var u=String(it&&it.satuan||'').toLowerCase();return u==='kg'?1000:(u==='gr'||u==='g'||u==='gram')?1:0;};
+window.SgcT4.onTimbangInput=function(){
+  var it=SgcT4._simpanItem,info=document.getElementById('t4m-timbang-info'),inp=document.getElementById('t4m-timbang');
+  if(!it||!info||!inp)return;
+  var v=parseFloat(inp.value),target=(it.targetAwal!=null?it.targetAwal:it.jumlahSiapKemas)||0,fk=window.SgcT4.faktorGram(it);
+  if(!(v>0)||!(target>0)){info.style.color='var(--text-muted)';info.textContent='Target hasil: '+Number(target).toLocaleString('id-ID')+' '+it.satuan+'.';return;}
+  var r=window.sgcGetResepByItem?window.sgcGetResepByItem(it):null,jenis=r&&r.jenis,batas=window.hppBatas?window.hppBatas(jenis):2;
+  var lost=Math.max(0,target-v),pct=lost/target*100,ok=pct<=batas;
+  info.style.color=ok?'#2E7D32':'#C62828';
+  info.textContent='Target '+Number(target).toLocaleString('id-ID')+' '+it.satuan+' · susut '+(Math.round(pct*10)/10).toLocaleString('id-ID')+'% (batas '+batas+'%) — '+(ok?'dalam batas.':'melebihi batas. Cek sisa di mixer/ayakan, tumpahan, dan timbangan.')+(v>target?' Hasil timbang di atas target, dihitung susut 0%.':'');
 };
 
 /* Saat jenis penyimpanan dipilih/berubah: tampilkan kotak prosedur di dalam form,
@@ -6534,9 +6554,22 @@ window.SgcT4.submitSimpan = function(){
   if(!penyimpan){alert('Nama yang menyimpan wajib diisi.');return;}
   var it=S4.stokSimpan.find(function(x){return x.id===id;});
   if(!it) return;
+  var tw=document.getElementById('t4m-timbang-wrap'),timbangVal=null;
+  if(tw&&tw.style.display!=='none'){
+    var tv=parseFloat(document.getElementById('t4m-timbang').value);
+    if(tv>0)timbangVal=tv;
+    else if(it.status!=='tersimpan'){alert('Berat hasil timbang wajib diisi sebelum disimpan.');return;}
+  }
   var mEl=document.getElementById('t4m-manual-mulai');
   if(mEl && mEl.value) it.waktuMulaiManual=mEl.value;
   if(jenis && !window.sgcGetTitikMulaiExpired(it).iso){alert('Waktu selesai produksi belum ada. Isi kolom \"Waktu selesai produksi (isi manual)\" terlebih dahulu.');return;}
+  if(timbangVal!=null){
+    if(it.targetAwal==null)it.targetAwal=it.jumlahSiapKemas;
+    it.beratTimbang=timbangVal;
+    it.beratTimbangGr=timbangVal*window.SgcT4.faktorGram(it);
+    it.jumlahSiapKemas=timbangVal;
+    it.waktuTimbang=t4NowLocal();
+  }
   it.jenisPenyimpanan=jenis;
   it.rakLokasi=rak;
   it.namaPenyimpan=penyimpan;
@@ -6692,6 +6725,11 @@ if(document.readyState==='loading'){
       <div id="t4m-sop-box" style="display:none;margin:-2px 0 12px;padding:10px 12px;background:#FFF3E0;border:.5px solid #FFCC80;border-radius:7px;font-size:11px;color:#7A3E00">
         <div style="font-weight:600;margin-bottom:4px"><i class="ti ti-alert-triangle"></i> Ikuti Prosedur Penyimpanan</div>
         <div id="t4m-sop-text" style="white-space:pre-line;line-height:1.5"></div>
+      </div>
+      <div class="field" id="t4m-timbang-wrap" style="display:none">
+        <label>Berat hasil timbang (<span id="t4m-timbang-sat">gr</span>) <span style="color:red">*</span></label>
+        <input id="t4m-timbang" type="number" min="0" step="any" placeholder="Timbang seluruh hasil sebelum disimpan" oninput="SgcT4.onTimbangInput()">
+        <div id="t4m-timbang-info" style="font-size:10px;margin-top:4px;line-height:1.5;color:var(--text-muted)"></div>
       </div>
       <div class="field">
         <label>Letak Rak <span style="font-size:10px;color:var(--text-muted)">(opsional)</span></label>
@@ -13780,10 +13818,34 @@ function hppGramDashRender(){var el=document.getElementById('dash-hppgr');if(!el
    - HPP Standar = (A bahan baku + B biaya tahap + C kemasan/Tahap 5) per batch optimal ÷ hasil batch optimal (gram).
    - Biaya per rencana disimpan saat rencana dibuat (snapshot harga), sehingga riwayat tidak berubah saat harga bahan naik.
    - Hasil timbang Tahap 3 (gram): total hasil, gagal-daur-ulang, gagal-dibuang. Selisih terhadap target dianggap susut.
-   - Waste % = (daur ulang + dibuang + susut) ÷ target hasil. Batas maksimal 5%: <= 5% Efisien, > 5% Melebihi batas.
+   - Waste % = (daur ulang + dibuang + susut) ÷ target hasil. Batas per jenis (bisa diubah Owner): Cookies 5%, Bakery 5%, Tepung & Tepung Premix 2%, Lainnya 5%. Di bawah/sama dengan batas = Efisien, di atas = Melebihi batas.
+   - Jalur langsung (Premix -> Tahap 4, tanpa Tahap 3): hasil ditimbang di form simpan Tahap 4, selisih terhadap target dihitung sebagai susut.
    - Beban reject & susut = gram reject × HPP Standar per gram, dicatat sebagai biaya lain-lain.
    - Timbang hasil wajib: batch tanpa timbang tampil "Belum ada data" dan tidak dihitung di ringkasan. */
-var HPP_WASTE_MAX=5;
+var HPP_WASTE_MAX=5; /* cadangan lama; batas aktual dibaca lewat hppBatas(jenis) */
+var HPP_WASTE_LS='sgc_waste_batas_v1';
+var HPP_WASTE_DEFAULT={cookies:5,tepung:2,bakery:5,lainnya:5};
+function hppBatasLoad(){var o={};try{var r=JSON.parse(localStorage.getItem(HPP_WASTE_LS)||'{}')||{};}catch(e){var r={};}
+  Object.keys(HPP_WASTE_DEFAULT).forEach(function(k){var v=parseFloat(r[k]);o[k]=(v>=0&&v<=100)?v:HPP_WASTE_DEFAULT[k];});return o;}
+var HPP_WASTE_BATAS=hppBatasLoad();
+function hppBatas(j){var k=resepJenisKey(j);return HPP_WASTE_BATAS[k]!=null?HPP_WASTE_BATAS[k]:HPP_WASTE_MAX;}
+function hppBatasRingkas(){return RESEP_JENIS.map(function(x){return x.l+' '+hppBatas(x.k)+'%';}).join(', ');}
+function hppSimpanBatas(){
+  if(currentRole!=='owner'){alert('Hanya Owner yang dapat mengubah batas waste.');return;}
+  var n={};
+  for(var i=0;i<RESEP_JENIS.length;i++){var k=RESEP_JENIS[i].k,el=document.getElementById('hpp-batas-'+k),v=parseFloat(String(el.value).replace(',','.'));
+    if(!(v>=0&&v<=100)){alert('Batas waste untuk '+RESEP_JENIS[i].l+' harus angka antara 0 dan 100.');return;}n[k]=v;}
+  HPP_WASTE_BATAS=n;try{localStorage.setItem(HPP_WASTE_LS,JSON.stringify(n));}catch(e){}
+  var sub=document.getElementById('page-sub');if(sub&&document.getElementById('page-hpp').classList.contains('active'))sub.textContent='HPP standar vs aktual per batch, batas waste per jenis (khusus Owner)';
+  hppRender();
+}
+function hppBatasCard(){
+  return '<div class="card" style="margin-bottom:14px"><div class="card-head"><span style="font-weight:500;font-size:12px"><i class="ti ti-adjustments"></i> Batas waste per jenis</span></div><div class="card-body">'+
+    '<div style="display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end">'+
+    RESEP_JENIS.map(function(x){return '<div class="field" style="margin:0;min-width:140px"><label style="font-size:10px">'+x.l+' (%)</label><input type="number" id="hpp-batas-'+x.k+'" min="0" max="100" step="0.1" value="'+hppBatas(x.k)+'"></div>';}).join('')+
+    '<button class="btn primary" onclick="hppSimpanBatas()"><i class="ti ti-device-floppy"></i>Simpan batas</button></div>'+
+    '<div style="font-size:10px;color:var(--text-muted);margin-top:8px;line-height:1.6">Angka awal Tepung &amp; Tepung Premix 2% adalah perkiraan, bukan angka baku. Kumpulkan data satu sampai dua bulan, lalu sesuaikan. Batas dipakai saat menilai batch, jadi batch lama ikut dinilai ulang dengan batas baru. Pastikan timbangan produksi cukup teliti: kalau akurasinya sekitar &plusmn;1%, batas 2% sudah mepet dengan margin kesalahan alat.</div></div></div>';
+}
 var RESEP_JENIS=[{k:'cookies',l:'Cookies'},{k:'tepung',l:'Tepung & Tepung Premix'},{k:'bakery',l:'Bakery'},{k:'lainnya',l:'Lainnya'}];
 function resepJenisKey(j){j=String(j==null?'':j).toLowerCase().trim();
   if(j==='premix'||j.indexOf('tepung')===0)return 'tepung';
@@ -13830,7 +13892,14 @@ function hppHitungPlan(p){
   o.totalGr=0;o.bagus=0;o.waste=0;o.upc=0;
   bl.forEach(function(b){if(!b.selesai)return;o.totalGr+=hppNum(b.totalProduksi);o.bagus+=hppNum(b.yieldBersih);o.waste+=hppNum(b.wasteGram);o.upc+=hppNum(b.upcycleGram);});
   o.lengkapTimbang=o.nOven>0&&o.nBelum===0&&o.doughSisa===0;
-  if(o.tanpaPanggang)o.status='tanpa';
+  /* jalur langsung (Premix -> Tahap 4): hasil ditimbang di form simpan Tahap 4 */
+  o.timbangT4=false;
+  if(o.tanpaPanggang&&o.yg>0){
+    var t4=((window.SgcT4&&window.SgcT4.stokSimpan)||[]).filter(function(x){return x.nomorInduk===p.noDok&&hppNum(x.beratTimbangGr)>0;});
+    if(t4.length){o.timbangT4=true;o.totalGr=0;t4.forEach(function(x){o.totalGr+=hppNum(x.beratTimbangGr);});o.bagus=o.totalGr;}
+  }
+  if(o.timbangT4)o.status='nilai';
+  else if(o.tanpaPanggang)o.status='tanpa';
   else if(!(o.yg>0))o.status='pcs';
   else if(o.nOven===0)o.status='nodata';
   else if(o.nBelum>0)o.status='belum';
@@ -13844,7 +13913,7 @@ function hppHitungPlan(p){
     o.selisih=o.aktual!=null?o.aktual-o.std:null;
     o.selisihPct=(o.aktual!=null&&o.std>0)?(o.aktual/o.std-1)*100:null;
     o.beban=o.reject*o.std;
-    o.ok=o.wastePct<=HPP_WASTE_MAX;
+    o.batas=hppBatas(o.jenis);o.ok=o.wastePct<=o.batas;
   }
   return o;
 }
@@ -13889,11 +13958,12 @@ function hppRender(){
   var sumTarget=0,sumReject=0,sumBeban=0,over=0;
   nilai.forEach(function(o){sumTarget+=o.target;sumReject+=o.reject;sumBeban+=o.beban;if(!o.ok)over++;});
   var avg=sumTarget>0?sumReject/sumTarget*100:0;
+  var avgBatas=0;if(sumTarget>0){nilai.forEach(function(o){avgBatas+=o.batas*o.target;});avgBatas/=sumTarget;}
   var belum=hppBelumDitimbang(),lama=belum.filter(function(b){return String(b.waktuOven||'').slice(0,10)<hppNowLocal().slice(0,10)});
   var th='style="text-align:right"';
   function mt(l,v,s,c){return '<div class="metric"><div class="metric-lbl">'+l+'</div><div class="metric-val"'+(c?' style="color:'+c+'"':'')+'>'+v+'</div><div class="metric-sub">'+s+'</div></div>';}
   var jenisOpt='<option value="all">Semua jenis</option>'+RESEP_JENIS.map(function(j){return '<option value="'+j.k+'"'+(window._hppJenis===j.k?' selected':'')+'>'+j.l+'</option>'}).join('');
-  var out='<div style="display:flex;gap:8px;align-items:center;margin-bottom:12px;flex-wrap:wrap"><label style="font-size:11px">Periode</label>'+
+  var out=(currentRole==='owner'?hppBatasCard():'')+'<div style="display:flex;gap:8px;align-items:center;margin-bottom:12px;flex-wrap:wrap"><label style="font-size:11px">Periode</label>'+
     '<input type="month" value="'+(window._hppYm||'')+'" onchange="window._hppYm=this.value;hppRender()"><button class="btn sm" onclick="window._hppYm=\'\';hppRender()">Semua waktu</button>'+
     '<select class="search" style="max-width:200px" onchange="window._hppJenis=this.value;hppRender()">'+jenisOpt+'</select>'+
     '<input class="search" id="hpp-q" placeholder="Cari produk / nomor batch…" value="'+escHtml(window._hppQ||'')+'" oninput="window._hppQ=this.value;hppRender()" style="max-width:240px"></div>';
@@ -13901,8 +13971,8 @@ function hppRender(){
     belum.slice(0,8).map(function(b){return '<button class="btn sm" onclick="SgcT2.bukaModalHasilPanggang(\''+escHtml(b.batchKode)+'\')"><i class="ti ti-scale"></i>Isi hasil '+escHtml(b.batchKode)+'</button>'}).join('')+(belum.length>8?'<span style="font-size:10px;align-self:center">+'+(belum.length-8)+' lainnya</span>':'')+'</div></div></div>';}
   out+='<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:14px">'+
     mt('Batch dinilai',nilai.length,'sudah ditimbang lengkap')+
-    mt('Melebihi batas '+HPP_WASTE_MAX+'%',over,'dari '+nilai.length+' batch',over?'#C62828':'')+
-    mt('Rata-rata waste',nilai.length?hppPct(avg):'-','tertimbang terhadap target',nilai.length&&avg>HPP_WASTE_MAX?'#C62828':'')+
+    mt('Melebihi batas',over,'dari '+nilai.length+' batch',over?'#C62828':'')+
+    mt('Rata-rata waste',nilai.length?hppPct(avg):'-','tertimbang terhadap target (batas rata-rata '+hppPct(avgBatas)+')',nilai.length&&avg>avgBatas?'#C62828':'')+
     mt('Beban reject &amp; susut',fmt(sumBeban),hppNg(sumReject)+' gr × HPP standar')+'</div>';
   /* grafik: 12 batch terakhir yang dinilai, urut waktu */
   var g=nilai.slice().sort(function(a,b){return String(a.tgl).localeCompare(String(b.tgl))||String(a.noDok).localeCompare(String(b.noDok));}).slice(-12);
@@ -13912,9 +13982,10 @@ function hppRender(){
       [{name:'HPP Standar',color:'#B0BEC5',vals:g.map(function(o){return o.std})},
        {name:'HPP Aktual',legend:'#2E7D32',color:function(i){return g[i].selisih>0?'#C62828':'#2E7D32'},vals:g.map(function(o){return o.aktual||0})}],
       {fmt:function(v){return v>=100?Math.round(v):Math.round(v*10)/10}});
-    out+=hppChart('Food waste per batch','Waste % = (daur ulang + dibuang + susut) ÷ target hasil. Garis merah = batas maksimal '+HPP_WASTE_MAX+'%',lb,
+    var bs=[];g.forEach(function(o){if(bs.indexOf(o.batas)<0)bs.push(o.batas);});
+    out+=hppChart('Food waste per batch','Waste % = (daur ulang + dibuang + susut) ÷ target hasil. '+(bs.length===1?'Garis merah = batas maksimal '+bs[0]+'%':'Batang merah = melebihi batas jenisnya ('+hppBatasRingkas()+')'),lb,
       [{name:'Waste %',color:function(i){return g[i].ok?'#2E7D32':'#C62828'},legend:'#2E7D32',vals:g.map(function(o){return Math.round(o.wastePct*10)/10})}],
-      {fmt:function(v){return (Math.round(v*10)/10)+'%'},line:HPP_WASTE_MAX,lineLabel:'batas '+HPP_WASTE_MAX+'%'});
+      {fmt:function(v){return (Math.round(v*10)/10)+'%'},line:bs.length===1?bs[0]:null,lineLabel:'batas '+bs[0]+'%'});
   }
   /* daftar */
   var tb=rows.length?rows.map(function(o){var st=HPP_STATUS[hppStatusKey(o)],i=hppPlans().indexOf(o.p),td='style="padding:5px 6px;border-bottom:.5px solid var(--border)"',tr='style="padding:5px 6px;border-bottom:.5px solid var(--border);text-align:right"';
@@ -13945,10 +14016,10 @@ function hppDetail(i){var p=hppPlans()[i];if(!p)return;var o=hppHitungPlan(p),m=
     row('Hasil target ('+o.qty+' resep × '+hppNg(o.yg)+' gr)',hppNg(o.target)+' gr')+
     row('HPP Standar per gram (batch optimal '+o.kap+' resep)',fmt2(o.std)+'/gr',1);
   if(o.p.kurangOptimal||o.idle>0)s+=row('Biaya kapasitas menganggur (produksi di bawah optimal)',fmt(o.idle));
-  s+='<div class="sec-label">Hasil timbang Tahap 3</div>';
+  s+='<div class="sec-label">Hasil timbang '+(o.timbangT4?'Tahap 4':'Tahap 3')+'</div>';
   if(o.status==='nilai'){
     s+=row('Total hasil ditimbang',hppNg(o.totalGr)+' gr')+row('Hasil bagus',hppNg(o.bagus)+' gr')+row('Gagal, didaur ulang',hppNg(o.upc)+' gr')+row('Gagal, dibuang',hppNg(o.waste)+' gr')+row('Susut (target − total ditimbang)',hppNg(o.susut)+' gr')+
-      row('Waste',hppPct(o.wastePct)+' (batas '+HPP_WASTE_MAX+'%)',1)+
+      row('Waste',hppPct(o.wastePct)+' (batas '+hppBatas(o.jenis)+'% untuk '+escHtml(resepJenisLabel(o.jenis))+')',1)+
       '<div class="sec-label">Biaya lain-lain &amp; HPP Aktual</div>'+
       row('Beban reject &amp; susut ('+hppNg(o.reject)+' gr × '+fmt2(o.std)+')',fmt(o.beban),1)+
       row('HPP Aktual per gram (total biaya ÷ hasil bagus)',o.aktual!=null?fmt2(o.aktual)+'/gr':'-',1)+
@@ -13976,7 +14047,7 @@ function hppDetail(i){var p=hppPlans()[i];if(!p)return;var o=hppHitungPlan(p),m=
     if(id==='hpp'&&currentRole!=='owner'){alert('Halaman ini hanya dapat diakses oleh Owner.');return;}
     var r=og.apply(this,arguments);
     if(id==='hpp'){document.getElementById('page-title').textContent='HPP & Efisiensi Produksi';
-      document.getElementById('page-sub').textContent='HPP standar vs aktual per batch, food waste maksimal '+HPP_WASTE_MAX+'% (khusus Owner)';hppRender();}
+      document.getElementById('page-sub').textContent='HPP standar vs aktual per batch, batas waste per jenis (khusus Owner)';hppRender();}
     return r;};
   goTo=window.goTo;
   var osr=window.setRole;
