@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html>
 <head>
@@ -886,7 +885,9 @@ code{font-family:var(--font-mono,monospace);font-size:11px;background:var(--surf
     <div class="pill-row" style="margin:0">
       <button class="pill active" onclick="fResep('all',this)">Semua</button>
       <button class="pill" onclick="fResep('cookies',this)">Cookies</button>
-      <button class="pill" onclick="fResep('premix',this)">Premix</button>
+      <button class="pill" onclick="fResep('tepung',this)">Tepung &amp; Tepung Premix</button>
+      <button class="pill" onclick="fResep('bakery',this)">Bakery</button>
+      <button class="pill" onclick="fResep('lainnya',this)">Lainnya</button>
     </div>
   </div>
 
@@ -1269,7 +1270,7 @@ code{font-family:var(--font-mono,monospace);font-size:11px;background:var(--surf
         <div class="field"><label>SKU / kode produk <span style="color:red">*</span></label><input id="mr-sku" placeholder="Dibuat otomatis oleh sistem" readonly aria-readonly="true" style="background:var(--surface-1);font-weight:700;cursor:not-allowed"><div style="font-size:10px;color:var(--text-muted);margin-top:4px">SKU dibuat otomatis oleh sistem dan tidak dapat diubah staff.</div></div>
       </div>
       <div class="field-row3">
-        <div class="field"><label>Jenis</label><select id="mr-jenis"><option value="premix">Premix</option><option value="cookies">Cookies</option></select></div>
+        <div class="field"><label>Jenis</label><select id="mr-jenis"><option value="cookies">Cookies</option><option value="tepung">Tepung &amp; Tepung Premix</option><option value="bakery">Bakery</option><option value="lainnya">Lainnya</option></select></div>
         <div class="field"><label>Yield per batch</label><input id="mr-yield" type="number" placeholder="1000" oninput="updateRPreview()"></div>
         <div class="field"><label>Satuan yield</label><select id="mr-yield-sat"><option value="gr">gr</option><option value="kg">kg</option><option value="pcs">pcs</option></select></div>
       </div>
@@ -2934,7 +2935,7 @@ function renderResepPicker(){
   box.innerHTML=rows.map(function(x){
     var r=x.r;
     return '<button type="button" class="sgc-resep-picker-item" onclick="pilihResepExist('+x.i+')">'+
-      '<div class="sgc-resep-picker-copy"><strong>'+escHtml(r.nama||'Tanpa nama')+'</strong><span>'+escHtml(r.sku||'-')+' · '+escHtml(r.jenis||'-')+'</span></div>'+
+      '<div class="sgc-resep-picker-copy"><strong>'+escHtml(r.nama||'Tanpa nama')+'</strong><span>'+escHtml(r.sku||'-')+' · '+escHtml(resepJenisLabel(r.jenis))+'</span></div>'+
       '<i class="ti ti-chevron-right"></i></button>';
   }).join('');
 }
@@ -2996,7 +2997,7 @@ function saveResep(){
   var tut=getTutFromForm();
   var expDough=tut._expiredDough||null;
   delete tut._expiredDough;
-  var obj={nama:nama,sku:sku,jenis:document.getElementById('mr-jenis').value,
+  var obj={nama:nama,sku:sku,jenis:resepJenisKey(document.getElementById('mr-jenis').value),
     yield:parseFloat(document.getElementById('mr-yield').value)||0,
     yieldSat:document.getElementById('mr-yield-sat').value,
     catatan:document.getElementById('mr-catatan').value.trim(),bahan:bahan,tutorial:tut,
@@ -3043,7 +3044,7 @@ function editResep(idx){
   if(!r){alert('Resep tidak ditemukan. Muat ulang data resep terlebih dahulu.');return;}
   document.getElementById('mr-idx').value=idx;
   document.getElementById('mr-nama').value=r.nama;document.getElementById('mr-sku').value=r.sku;document.getElementById('mr-sku').readOnly=true;
-  document.getElementById('mr-jenis').value=r.jenis;document.getElementById('mr-yield').value=r.yield;
+  document.getElementById('mr-jenis').value=resepJenisKey(r.jenis);document.getElementById('mr-yield').value=r.yield;
   document.getElementById('mr-yield-sat').value=r.yieldSat;document.getElementById('mr-catatan').value=r.catatan||'';
   var ps=document.getElementById('mr-premix-shelf-life');if(ps)ps.value=r.premixShelfLifeDays||'';
   document.getElementById('mr-ing-list').innerHTML='';ingCount=0;
@@ -3084,7 +3085,7 @@ function fResep(f,el){
 function renderResep(){
   var q=(document.getElementById('resep-search').value||'').toLowerCase();
   var rows=resepData.filter(function(r){
-    return (!q||r.nama.toLowerCase().includes(q))&&(resepFilterVal==='all'||r.jenis===resepFilterVal);
+    return (!q||r.nama.toLowerCase().includes(q))&&(resepFilterVal==='all'||resepJenisKey(r.jenis)===resepFilterVal);
   });
   var isOwner=currentRole==='owner';
   var html='';
@@ -3093,10 +3094,10 @@ function renderResep(){
     var ridx=resepData.indexOf(r);
     var hpp=calcHPPResep(r.bahan,1);
     var hppPerSat=r.yield>0?hpp/r.yield:0;
-    var jenisBadge=r.jenis==='cookies'?'b-amber':'b-blue';
+    var jenisBadge=resepJenisBadge(r.jenis);
     html+='<div class="card" style="margin-bottom:10px"><div class="card-head">';
     html+='<div><span style="font-weight:500;font-size:13px">'+r.nama+'</span> <span style="font-size:10px;color:var(--text-muted)">'+r.sku+'</span>';
-    html+='<br><span class="badge '+jenisBadge+'" style="margin-top:4px">'+r.jenis+'</span>';
+    html+='<br><span class="badge '+jenisBadge+'" style="margin-top:4px">'+escHtml(resepJenisLabel(r.jenis))+'</span>';
     if(!isOwner)html+=' <span class="badge b-green" style="margin-left:4px"><i class="ti ti-eye" style="font-size:9px"></i> Baca saja</span>';
     html+='</div>';
     html+='<div style="text-align:right">';
@@ -3271,7 +3272,7 @@ function cetakPP(){
   var tglRencana=today();
   var noDok=genDocNo(r.sku,tglRencana);
   var hppBahan=calcHPPResep(r.bahan,qty);var bs=biayaStdHitung(r);var hpp=hppBahan+bs.total;var pg=biayaPerGram(r,qty);
-  var rencana={noDok:noDok,sku:r.sku,produk:r.nama,jenis:r.jenis,batch:qty,tglRencana:tglRencana,
+  var rencana={noDok:noDok,sku:r.sku,produk:r.nama,jenis:resepJenisKey(r.jenis),batch:qty,tglRencana:tglRencana,
     dibuatPada:new Date().toISOString(), kepala:kepala,alasan:alasan,batasWaktu:batasWaktu,hpp:hpp,hppBahan:hppBahan,biayaTemplate:bs.total,biayaStdKap:bs.kap,biayaStdTahap:bs.per,kurangOptimal:!!kk.kurang,persenKapasitas:kk.kurang?kk.persen:100,alasanKurang:alasanKurang,catatanKurang:catKurang,biayaMenganggur:kk.kurang?Math.round(kk.idle):0,hppPerGramStd:pg?pg.perGramStd:null,hppPerGramRencana:pg?pg.perGram:null,gramRencana:pg?pg.yg*qty:null,resepIdx:ridx,
     resepSnapshot:JSON.parse(JSON.stringify(r)),status:'menunggu'};
   rencanaData.push(rencana);
@@ -4155,7 +4156,7 @@ var SGC_ACCOUNTS = [
     password: 'owner@sasagu2025',
     role: 'owner',
     nama: 'Owner',
-    aksesNav: ['dashboard','pekerjaan','pembelian','bahan','penggunaan','resep','rencana','mulai','t2','t3','t4','t5','t6','t6-audit','gudang','setting','biaya','kinerja']
+    aksesNav: ['dashboard','pekerjaan','pembelian','bahan','penggunaan','resep','rencana','mulai','t2','t3','t4','t5','t6','t6-audit','gudang','setting','biaya','kinerja','hpp']
   },
   {
     username: 'produksi_mgr',
@@ -5941,6 +5942,15 @@ if(document.readyState==='loading'){
       <div class="field">
         <label>Total Hasil Produksi (gr) <span style="color:red">*</span></label>
         <input type="number" id="mhp-total" placeholder="0" min="0" style="max-width:220px">
+      </div>
+      <div class="field">
+        <label>Apakah ada hasil yang rusak / gosong / gagal? <span style="color:red">*</span></label>
+        <select id="mhp-ada-rusak" onchange="SgcT2.mhpRusakChg()" style="max-width:300px">
+          <option value="">— pilih (wajib) —</option>
+          <option value="tidak">Tidak ada, semua hasil bagus</option>
+          <option value="ada">Ada (isi jumlahnya di bawah)</option>
+        </select>
+        <div style="font-size:10px;color:var(--text-muted);margin-top:3px">Timbang hasil wajib. Data ini dipakai untuk menghitung HPP aktual dan food waste batch.</div>
       </div>
       <div style="margin-bottom:10px">
         <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:12px;margin-bottom:6px">
@@ -13762,5 +13772,261 @@ function hppGramDashRender(){var el=document.getElementById('dash-hppgr');if(!el
   el.innerHTML=h+'</div></div>';}
 (function(){var o=window.renderDash;window.renderDash=function(){var r=o.apply(this,arguments);try{hppGramDashRender();}catch(e){}return r;};renderDash=window.renderDash;})();
 </script>
+<script>
+/* ===== JENIS RESEP + HPP & EFISIENSI PRODUKSI =====
+   Aturan yang disepakati dengan Owner:
+   - Jenis resep: Cookies, Tepung & Tepung Premix, Bakery, Lainnya (resep lama bernilai 'premix' dibaca sebagai Tepung & Tepung Premix,
+     resep tanpa jenis dibaca sebagai Lainnya).
+   - HPP Standar = (A bahan baku + B biaya tahap + C kemasan/Tahap 5) per batch optimal ÷ hasil batch optimal (gram).
+   - Biaya per rencana disimpan saat rencana dibuat (snapshot harga), sehingga riwayat tidak berubah saat harga bahan naik.
+   - Hasil timbang Tahap 3 (gram): total hasil, gagal-daur-ulang, gagal-dibuang. Selisih terhadap target dianggap susut.
+   - Waste % = (daur ulang + dibuang + susut) ÷ target hasil. Batas maksimal 5%: <= 5% Efisien, > 5% Melebihi batas.
+   - Beban reject & susut = gram reject × HPP Standar per gram, dicatat sebagai biaya lain-lain.
+   - Timbang hasil wajib: batch tanpa timbang tampil "Belum ada data" dan tidak dihitung di ringkasan. */
+var HPP_WASTE_MAX=5;
+var RESEP_JENIS=[{k:'cookies',l:'Cookies'},{k:'tepung',l:'Tepung & Tepung Premix'},{k:'bakery',l:'Bakery'},{k:'lainnya',l:'Lainnya'}];
+function resepJenisKey(j){j=String(j==null?'':j).toLowerCase().trim();
+  if(j==='premix'||j.indexOf('tepung')===0)return 'tepung';
+  return RESEP_JENIS.some(function(x){return x.k===j})?j:'lainnya';}
+function resepJenisLabel(j){var k=resepJenisKey(j);return RESEP_JENIS.filter(function(x){return x.k===k})[0].l;}
+function resepJenisBadge(j){return {cookies:'b-amber',tepung:'b-blue',bakery:'b-green',lainnya:'b-gray'}[resepJenisKey(j)];}
+
+/* ---------- perhitungan ---------- */
+function hppBatchList(){return (window.SgcT2&&window.SgcT2.batchList)||[];}
+function hppStokDough(){return (window.SgcT2&&window.SgcT2.stokDough)||[];}
+function hppPlans(){return window.rencanaData||(typeof rencanaData!=='undefined'?rencanaData:[])||[];}
+function hppEksekusi(){return window.eksekusiData||(typeof eksekusiData!=='undefined'?eksekusiData:[])||[];}
+function hppNowLocal(){var d=new Date();d.setMinutes(d.getMinutes()-d.getTimezoneOffset());return d.toISOString().slice(0,16);}
+function hppNum(v){return parseFloat(v)||0;}
+function hppNg(n){return Math.round(n).toLocaleString('id-ID');}
+function hppPct(n){return (Math.round(n*10)/10).toLocaleString('id-ID')+'%';}
+
+function hppHitungPlan(p){
+  var rs=p.resepSnapshot||{},qty=hppNum(p.batch)||1,kap=hppNum(p.biayaStdKap)||1;
+  var yg=biayaYieldGram(rs);
+  var o={p:p,noDok:p.noDok,produk:p.produk,jenis:resepJenisKey(p.jenis||rs.jenis),tgl:p.tglRencana||'',qty:qty,kap:kap,yg:yg};
+  var bl=hppBatchList().filter(function(b){return b.nomorInduk===p.noDok});
+  o.oven=bl;o.nOven=bl.length;
+  o.nBelum=bl.filter(function(b){return !b.selesai}).length;
+  o.doughSisa=hppStokDough().filter(function(d){return d.nomorInduk===p.noDok&&d.status==='tersedia'}).length;
+  o.mulai=bl.length>0||hppEksekusi().some(function(e){return e.noDok===p.noDok});
+  /* tahap panggang aktif di resep? */
+  var rr=null;try{rr=sgcGetResepRencana(p);}catch(e){}
+  var tp=rr&&rr.tutorial&&rr.tutorial.panggang;
+  o.tanpaPanggang=!!(tp&&tp.aktif===false&&bl.length===0);
+  /* biaya (snapshot saat rencana dibuat) */
+  var per=p.biayaStdTahap||{},tmpl=hppNum(p.biayaTemplate);
+  o.A=p.hppBahan!=null?hppNum(p.hppBahan):hppNum(p.hpp);
+  o.C=hppNum(per.t5);
+  o.B=Math.max(0,tmpl-o.C);
+  o.total=hppNum(p.hpp)||(o.A+o.B+o.C);
+  o.lengkap=p.biayaTemplate!==undefined;
+  o.idle=hppNum(p.biayaMenganggur);
+  o.target=yg>0?yg*qty:0;
+  o.std=hppNum(p.hppPerGramStd);
+  if(!(o.std>0)&&yg>0){o.std=((o.A/qty)*kap+tmpl)/(yg*kap);}
+  o.stdTotalOpt=o.std*yg*kap;
+  /* hasil timbang */
+  o.totalGr=0;o.bagus=0;o.waste=0;o.upc=0;
+  bl.forEach(function(b){if(!b.selesai)return;o.totalGr+=hppNum(b.totalProduksi);o.bagus+=hppNum(b.yieldBersih);o.waste+=hppNum(b.wasteGram);o.upc+=hppNum(b.upcycleGram);});
+  o.lengkapTimbang=o.nOven>0&&o.nBelum===0&&o.doughSisa===0;
+  if(o.tanpaPanggang)o.status='tanpa';
+  else if(!(o.yg>0))o.status='pcs';
+  else if(o.nOven===0)o.status='nodata';
+  else if(o.nBelum>0)o.status='belum';
+  else if(o.doughSisa>0)o.status='jalan';
+  else o.status='nilai';
+  if(o.status==='nilai'){
+    o.susut=Math.max(0,o.target-o.totalGr);
+    o.reject=o.waste+o.upc+o.susut;
+    o.wastePct=o.target>0?o.reject/o.target*100:0;
+    o.aktual=o.bagus>0?o.total/o.bagus:null;
+    o.selisih=o.aktual!=null?o.aktual-o.std:null;
+    o.selisihPct=(o.aktual!=null&&o.std>0)?(o.aktual/o.std-1)*100:null;
+    o.beban=o.reject*o.std;
+    o.ok=o.wastePct<=HPP_WASTE_MAX;
+  }
+  return o;
+}
+function hppSemua(){return hppPlans().map(hppHitungPlan).filter(function(o){return o.mulai});}
+function hppBelumDitimbang(){return hppBatchList().filter(function(b){return !b.selesai});}
+
+/* ---------- tampilan ---------- */
+var HPP_STATUS={ok:['Efisien','b-green'],over:['Melebihi batas','b-red'],nodata:['Belum ada data','b-gray'],belum:['Belum ditimbang','b-amber'],
+  jalan:['Masih berjalan','b-blue'],tanpa:['Tanpa Tahap 3','b-gray'],pcs:['Yield pcs','b-gray']};
+function hppStatusKey(o){return o.status==='nilai'?(o.ok?'ok':'over'):o.status;}
+function hppFilter(rows){var ym=window._hppYm||'',jn=window._hppJenis||'all',q=(window._hppQ||'').toLowerCase();
+  return rows.filter(function(o){return (!ym||String(o.tgl).slice(0,7)===ym)&&(jn==='all'||o.jenis===jn)&&
+    (!q||String(o.produk||'').toLowerCase().indexOf(q)>=0||String(o.noDok).toLowerCase().indexOf(q)>=0);});}
+
+function hppChart(title,sub,labels,groups,opt){
+  var W=720,H=230,pl=48,pr=12,pt=14,pb=50,n=labels.length;
+  if(!n)return '';
+  var all=[];groups.forEach(function(g){all=all.concat(g.vals)});
+  var mx=Math.max.apply(null,all.concat([opt.line||0,0.0001]))*1.18;
+  var iw=W-pl-pr,ih=H-pt-pb,gw=iw/n,bw=Math.min(26,gw/(groups.length+1));
+  var s='<svg viewBox="0 0 '+W+' '+H+'" width="100%" style="max-width:'+W+'px;display:block">';
+  for(var t=0;t<=4;t++){var v=mx*t/4,y=pt+ih-ih*t/4;
+    s+='<line x1="'+pl+'" y1="'+y+'" x2="'+(W-pr)+'" y2="'+y+'" stroke="#E0E0E0" stroke-width="1"/><text x="'+(pl-6)+'" y="'+(y+3)+'" text-anchor="end" font-size="9" fill="#757575">'+opt.fmt(v)+'</text>';}
+  groups.forEach(function(g,gi){g.vals.forEach(function(v,i){
+    var h=ih*v/mx,x=pl+gw*i+(gw-bw*groups.length)/2+bw*gi,y=pt+ih-h,col=typeof g.color==='function'?g.color(i):g.color;
+    s+='<rect x="'+x+'" y="'+y+'" width="'+(bw-2)+'" height="'+Math.max(h,0.5)+'" fill="'+col+'" rx="2"><title>'+escHtml(labels[i][0]+' · '+g.name+': '+opt.fmt(v))+'</title></rect>';
+    if(groups.length===1)s+='<text x="'+(x+(bw-2)/2)+'" y="'+(y-3)+'" text-anchor="middle" font-size="9" fill="#424242">'+opt.fmt(v)+'</text>';});});
+  if(opt.line!=null){var ly=pt+ih-ih*opt.line/mx;
+    s+='<line x1="'+pl+'" y1="'+ly+'" x2="'+(W-pr)+'" y2="'+ly+'" stroke="#C62828" stroke-width="1.5" stroke-dasharray="5 4"/><text x="'+(W-pr)+'" y="'+(ly-4)+'" text-anchor="end" font-size="9" fill="#C62828">'+opt.lineLabel+'</text>';}
+  labels.forEach(function(l,i){var cx=pl+gw*i+gw/2;
+    s+='<text x="'+cx+'" y="'+(H-pb+13)+'" text-anchor="middle" font-size="9" fill="#424242">'+escHtml(l[0])+'</text><text x="'+cx+'" y="'+(H-pb+24)+'" text-anchor="middle" font-size="8" fill="#9E9E9E">'+escHtml(l[1])+'</text>';});
+  s+='</svg>';
+  var leg=groups.length>1?'<div style="display:flex;gap:12px;font-size:10px;margin:2px 0 0 '+pl+'px">'+groups.map(function(g){return '<span><span style="display:inline-block;width:9px;height:9px;border-radius:2px;background:'+(typeof g.color==='function'?g.legend:g.color)+';margin-right:4px"></span>'+g.name+'</span>';}).join('')+'</div>':'';
+  return '<div class="card" style="margin-bottom:14px"><div class="card-head"><span style="font-weight:500;font-size:12px">'+title+'</span></div><div class="card-body" style="overflow-x:auto">'+
+    '<div style="font-size:10px;color:var(--text-muted);margin-bottom:6px">'+sub+'</div>'+s+leg+'</div></div>';}
+
+function hppRender(){
+  var h=document.getElementById('hpp-isi');if(!h)return;
+  var hadFocus=document.activeElement&&document.activeElement.id==='hpp-q';
+  var all=hppSemua(),rows=hppFilter(all).sort(function(a,b){return String(b.tgl).localeCompare(String(a.tgl))||String(b.noDok).localeCompare(String(a.noDok));});
+  var nilai=rows.filter(function(o){return o.status==='nilai'});
+  var sumTarget=0,sumReject=0,sumBeban=0,over=0;
+  nilai.forEach(function(o){sumTarget+=o.target;sumReject+=o.reject;sumBeban+=o.beban;if(!o.ok)over++;});
+  var avg=sumTarget>0?sumReject/sumTarget*100:0;
+  var belum=hppBelumDitimbang(),lama=belum.filter(function(b){return String(b.waktuOven||'').slice(0,10)<hppNowLocal().slice(0,10)});
+  var th='style="text-align:right"';
+  function mt(l,v,s,c){return '<div class="metric"><div class="metric-lbl">'+l+'</div><div class="metric-val"'+(c?' style="color:'+c+'"':'')+'>'+v+'</div><div class="metric-sub">'+s+'</div></div>';}
+  var jenisOpt='<option value="all">Semua jenis</option>'+RESEP_JENIS.map(function(j){return '<option value="'+j.k+'"'+(window._hppJenis===j.k?' selected':'')+'>'+j.l+'</option>'}).join('');
+  var out='<div style="display:flex;gap:8px;align-items:center;margin-bottom:12px;flex-wrap:wrap"><label style="font-size:11px">Periode</label>'+
+    '<input type="month" value="'+(window._hppYm||'')+'" onchange="window._hppYm=this.value;hppRender()"><button class="btn sm" onclick="window._hppYm=\'\';hppRender()">Semua waktu</button>'+
+    '<select class="search" style="max-width:200px" onchange="window._hppJenis=this.value;hppRender()">'+jenisOpt+'</select>'+
+    '<input class="search" id="hpp-q" placeholder="Cari produk / nomor batch…" value="'+escHtml(window._hppQ||'')+'" oninput="window._hppQ=this.value;hppRender()" style="max-width:240px"></div>';
+  if(belum.length){out+='<div class="alert-box" style="margin:0 0 12px;border-color:#EF9A9A;background:#FFEBEE"><i class="ti ti-scale" style="color:#C62828"></i><div><strong>Timbang hasil wajib:</strong> '+belum.length+' batch di Tahap 3 belum ditimbang'+(lama.length?' ('+lama.length+' sudah lewat dari hari masuk oven)':'')+'. Batch ini belum dihitung di ringkasan.<div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">'+
+    belum.slice(0,8).map(function(b){return '<button class="btn sm" onclick="SgcT2.bukaModalHasilPanggang(\''+escHtml(b.batchKode)+'\')"><i class="ti ti-scale"></i>Isi hasil '+escHtml(b.batchKode)+'</button>'}).join('')+(belum.length>8?'<span style="font-size:10px;align-self:center">+'+(belum.length-8)+' lainnya</span>':'')+'</div></div></div>';}
+  out+='<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:14px">'+
+    mt('Batch dinilai',nilai.length,'sudah ditimbang lengkap')+
+    mt('Melebihi batas '+HPP_WASTE_MAX+'%',over,'dari '+nilai.length+' batch',over?'#C62828':'')+
+    mt('Rata-rata waste',nilai.length?hppPct(avg):'-','tertimbang terhadap target',nilai.length&&avg>HPP_WASTE_MAX?'#C62828':'')+
+    mt('Beban reject &amp; susut',fmt(sumBeban),hppNg(sumReject)+' gr × HPP standar')+'</div>';
+  /* grafik: 12 batch terakhir yang dinilai, urut waktu */
+  var g=nilai.slice().sort(function(a,b){return String(a.tgl).localeCompare(String(b.tgl))||String(a.noDok).localeCompare(String(b.noDok));}).slice(-12);
+  if(g.length){
+    var lb=g.map(function(o){return [String(o.produk||'').slice(0,10),fmtDate(o.tgl).slice(0,5)]});
+    out+=hppChart('HPP per gram: Standar vs Aktual','Batang abu-abu = standar, hijau = aktual di bawah/sama dengan standar, merah = aktual di atas standar (12 batch terakhir)',lb,
+      [{name:'HPP Standar',color:'#B0BEC5',vals:g.map(function(o){return o.std})},
+       {name:'HPP Aktual',legend:'#2E7D32',color:function(i){return g[i].selisih>0?'#C62828':'#2E7D32'},vals:g.map(function(o){return o.aktual||0})}],
+      {fmt:function(v){return v>=100?Math.round(v):Math.round(v*10)/10}});
+    out+=hppChart('Food waste per batch','Waste % = (daur ulang + dibuang + susut) ÷ target hasil. Garis merah = batas maksimal '+HPP_WASTE_MAX+'%',lb,
+      [{name:'Waste %',color:function(i){return g[i].ok?'#2E7D32':'#C62828'},legend:'#2E7D32',vals:g.map(function(o){return Math.round(o.wastePct*10)/10})}],
+      {fmt:function(v){return (Math.round(v*10)/10)+'%'},line:HPP_WASTE_MAX,lineLabel:'batas '+HPP_WASTE_MAX+'%'});
+  }
+  /* daftar */
+  var tb=rows.length?rows.map(function(o){var st=HPP_STATUS[hppStatusKey(o)],i=hppPlans().indexOf(o.p),td='style="padding:5px 6px;border-bottom:.5px solid var(--border)"',tr='style="padding:5px 6px;border-bottom:.5px solid var(--border);text-align:right"';
+    var base='<td '+td+'>'+fmtDate(o.tgl)+'</td><td '+td+'><code style="font-size:10px">'+escHtml(o.noDok)+'</code></td><td '+td+'>'+escHtml(o.produk||'')+'</td><td '+td+'><span class="badge '+resepJenisBadge(o.jenis)+'">'+escHtml(resepJenisLabel(o.jenis))+'</span></td>';
+    var act='<button class="btn sm" onclick="hppDetail('+i+')">Detail</button>';
+    if(o.status==='nilai'){
+      var sel=o.selisih!=null?(o.selisih>0?'+':'')+fmt2(o.selisih)+' ('+(o.selisihPct>0?'+':'')+hppPct(o.selisihPct)+')':'-';
+      return '<tr>'+base+'<td '+tr+'>'+hppNg(o.target)+'</td><td '+tr+'>'+hppNg(o.bagus)+'</td><td '+tr+'>'+hppNg(o.waste+o.upc)+'</td><td '+tr+'>'+hppNg(o.susut)+'</td>'+
+        '<td style="padding:5px 6px;border-bottom:.5px solid var(--border);text-align:right;font-weight:600;color:'+(o.ok?'#2E7D32':'#C62828')+'">'+hppPct(o.wastePct)+'</td><td '+tr+'>'+fmt2(o.std)+'</td><td '+tr+'>'+(o.aktual!=null?fmt2(o.aktual):'-')+'</td>'+
+        '<td '+tr+'><span style="color:'+(o.selisih>0?'#C62828':'#2E7D32')+'">'+sel+'</span></td><td '+tr+'>'+fmt(o.beban)+'</td><td '+td+'><span class="badge '+st[1]+'">'+st[0]+'</span></td><td '+td+'>'+act+'</td></tr>';}
+    var ket={nodata:'Belum ada data timbang hasil',belum:o.nBelum+' batch oven belum ditimbang',jalan:'Masih ada dough yang belum dipanggang',tanpa:'Resep ini tidak memakai Tahap 3 (panggang)',pcs:'Satuan yield resep pcs — ubah ke gr/kg agar bisa dihitung'}[o.status]||'';
+    var btn=(o.status==='belum')?o.oven.filter(function(b){return !b.selesai}).map(function(b){return '<button class="btn sm primary" onclick="SgcT2.bukaModalHasilPanggang(\''+escHtml(b.batchKode)+'\')"><i class="ti ti-scale"></i>Isi hasil</button>'}).join(' '):'';
+    return '<tr>'+base+'<td colspan="7" style="padding:5px 6px;border-bottom:.5px solid var(--border);color:var(--text-muted)">'+ket+'</td><td '+td+'><span class="badge '+st[1]+'">'+st[0]+'</span></td><td '+td+'>'+btn+' '+act+'</td></tr>';
+  }).join(''):'<tr><td colspan="15"><div class="empty-state" style="padding:12px">Belum ada produksi pada filter ini</div></td></tr>';
+  out+='<div class="card"><div class="card-head"><span style="font-weight:500;font-size:12px">Daftar efisiensi produksi per batch</span></div><div class="card-body" style="overflow-x:auto"><table style="width:100%;font-size:11px;border-collapse:collapse"><thead><tr style="background:var(--surface-1)">'+
+    '<th align="left">Tanggal</th><th align="left">No. Batch</th><th align="left">Produk</th><th align="left">Jenis</th><th '+th+'>Target (gr)</th><th '+th+'>Bagus (gr)</th><th '+th+'>Rusak (gr)</th><th '+th+'>Susut (gr)</th><th '+th+'>Waste</th><th '+th+'>HPP Std/gr</th><th '+th+'>HPP Aktual/gr</th><th '+th+'>Selisih/gr</th><th '+th+'>Beban reject</th><th align="left">Status</th><th></th></tr></thead><tbody>'+tb+'</tbody></table>'+
+    '<div style="font-size:10px;color:var(--text-muted);margin-top:8px;line-height:1.6">Rusak = produksi gagal yang didaur ulang + yang dibuang (hasil timbang Tahap 3). Susut = target hasil dikurangi total hasil yang ditimbang. Beban reject = (rusak + susut) × HPP Standar per gram, dicatat sebagai biaya lain-lain. HPP Aktual = total biaya batch ÷ hasil bagus. Biaya batch memakai harga saat rencana dibuat, jadi tidak berubah walau harga bahan naik.</div></div></div>';
+  h.innerHTML=out;hppBadge();
+  if(hadFocus){var qi=document.getElementById('hpp-q');if(qi){qi.focus();try{qi.setSelectionRange(qi.value.length,qi.value.length);}catch(e){}}}}
+function hppBadge(){var b=document.getElementById('hpp-badge');if(!b)return;var n=hppBelumDitimbang().length;b.textContent=n;b.style.display=n&&currentRole==='owner'?'':'none';}
+
+function hppDetail(i){var p=hppPlans()[i];if(!p)return;var o=hppHitungPlan(p),m=document.getElementById('hpp-detail-body');if(!m)return;
+  function row(l,v,b){return '<div class="doc-row"'+(b?' style="font-weight:600"':'')+'><span>'+l+'</span><span>'+v+'</span></div>';}
+  var s='<div style="font-size:11px;margin-bottom:8px"><strong>'+escHtml(o.produk||'')+'</strong> · <code>'+escHtml(o.noDok)+'</code> · '+escHtml(resepJenisLabel(o.jenis))+'</div>';
+  s+='<div class="sec-label" style="margin-top:0">HPP Standar (patokan)</div>'+
+    row('A. Bahan baku (resep)',fmt(o.A))+row('B. Biaya tahap (tenaga kerja, gas, alat, habis pakai)',fmt(o.B))+row('C. Kemasan (Tahap 5)',fmt(o.C))+row('Total biaya batch (A+B+C)',fmt(o.total),1)+
+    (o.lengkap?'':'<div style="font-size:10px;color:#E65100;margin:4px 0">Rencana ini dibuat sebelum Standar Biaya ada, jadi hanya bahan baku yang terhitung.</div>')+
+    row('Hasil target ('+o.qty+' resep × '+hppNg(o.yg)+' gr)',hppNg(o.target)+' gr')+
+    row('HPP Standar per gram (batch optimal '+o.kap+' resep)',fmt2(o.std)+'/gr',1);
+  if(o.p.kurangOptimal||o.idle>0)s+=row('Biaya kapasitas menganggur (produksi di bawah optimal)',fmt(o.idle));
+  s+='<div class="sec-label">Hasil timbang Tahap 3</div>';
+  if(o.status==='nilai'){
+    s+=row('Total hasil ditimbang',hppNg(o.totalGr)+' gr')+row('Hasil bagus',hppNg(o.bagus)+' gr')+row('Gagal, didaur ulang',hppNg(o.upc)+' gr')+row('Gagal, dibuang',hppNg(o.waste)+' gr')+row('Susut (target − total ditimbang)',hppNg(o.susut)+' gr')+
+      row('Waste',hppPct(o.wastePct)+' (batas '+HPP_WASTE_MAX+'%)',1)+
+      '<div class="sec-label">Biaya lain-lain &amp; HPP Aktual</div>'+
+      row('Beban reject &amp; susut ('+hppNg(o.reject)+' gr × '+fmt2(o.std)+')',fmt(o.beban),1)+
+      row('HPP Aktual per gram (total biaya ÷ hasil bagus)',o.aktual!=null?fmt2(o.aktual)+'/gr':'-',1)+
+      row('Selisih terhadap standar',o.selisih!=null?((o.selisih>0?'+':'')+fmt2(o.selisih)+' ('+(o.selisihPct>0?'+':'')+hppPct(o.selisihPct)+')'):'-');
+  } else s+='<div style="font-size:11px;color:var(--text-muted)">Belum bisa dinilai: '+HPP_STATUS[hppStatusKey(o)][0]+'.</div>';
+  if(o.oven.length){s+='<div class="sec-label">Batch oven</div><table style="width:100%;font-size:11px"><thead><tr><th align="left">Kode</th><th align="right">Total</th><th align="right">Daur ulang</th><th align="right">Dibuang</th><th align="right">Bagus</th><th></th></tr></thead><tbody>'+
+    o.oven.map(function(b){return '<tr><td><code>'+escHtml(b.batchKode)+'</code></td>'+(b.selesai?'<td align="right">'+hppNg(hppNum(b.totalProduksi))+'</td><td align="right">'+hppNg(hppNum(b.upcycleGram))+'</td><td align="right">'+hppNg(hppNum(b.wasteGram))+'</td><td align="right">'+hppNg(hppNum(b.yieldBersih))+'</td><td></td>':'<td colspan="4" style="color:#C62828">Belum ditimbang</td><td><button class="btn sm primary" onclick="closeModal(\'modal-hpp-detail\');SgcT2.bukaModalHasilPanggang(\''+escHtml(b.batchKode)+'\')">Isi hasil</button></td>')+'</tr>';}).join('')+'</tbody></table>';}
+  m.innerHTML=s;openModal('modal-hpp-detail');}
+
+/* ---------- pemasangan: menu, halaman, modal ---------- */
+(function(){
+  function init(){
+    var nk=document.getElementById('nav-kinerja')||document.getElementById('nav-biaya')||document.getElementById('nav-resep');
+    if(nk&&!document.getElementById('nav-hpp'))nk.insertAdjacentHTML('afterend','<button class="nav-item" id="nav-hpp" onclick="goTo(\'hpp\',this)"'+(currentRole==='owner'?'':' style="display:none"')+'><i class="ti ti-chart-line" aria-hidden="true"></i>HPP &amp; Efisiensi<span class="badge-nav" id="hpp-badge" style="display:none">0</span></button>');
+    var pk=document.getElementById('page-kinerja')||document.getElementById('page-biaya')||document.getElementById('page-setting');
+    if(pk&&!document.getElementById('page-hpp'))pk.insertAdjacentHTML('afterend','<div class="page" id="page-hpp"><div id="hpp-isi"></div></div>');
+    if(!document.getElementById('modal-hpp-detail'))document.body.insertAdjacentHTML('beforeend','<div class="overlay" id="modal-hpp-detail"><div class="modal modal-lg"><div class="mhead"><h3>Rincian HPP &amp; Efisiensi Batch</h3><button class="icn-btn" onclick="closeModal(\'modal-hpp-detail\')"><i class="ti ti-x"></i></button></div><div class="mbody" id="hpp-detail-body"></div><div class="mfoot"><button class="btn" onclick="closeModal(\'modal-hpp-detail\')">Tutup</button></div></div></div>');
+    try{hppBadge();}catch(e){}
+  }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',init);else init();
+  setTimeout(init,1200);
+
+  var og=window.goTo;
+  window.goTo=function(id,el){
+    if(id==='hpp'&&currentRole!=='owner'){alert('Halaman ini hanya dapat diakses oleh Owner.');return;}
+    var r=og.apply(this,arguments);
+    if(id==='hpp'){document.getElementById('page-title').textContent='HPP & Efisiensi Produksi';
+      document.getElementById('page-sub').textContent='HPP standar vs aktual per batch, food waste maksimal '+HPP_WASTE_MAX+'% (khusus Owner)';hppRender();}
+    return r;};
+  goTo=window.goTo;
+  var osr=window.setRole;
+  window.setRole=function(r){var x=osr.apply(this,arguments);var n=document.getElementById('nav-hpp');if(n)n.style.display=r==='owner'?'':'none';
+    var pg=document.getElementById('page-hpp');if(r!=='owner'&&pg&&pg.classList.contains('active'))goTo('dashboard',document.getElementById('nav-dashboard'));
+    try{hppBadge();}catch(e){}return x;};
+  setRole=window.setRole;
+})();
+
+/* ---------- Tahap 3: timbang hasil wajib ---------- */
+(function(){
+  if(!window.SgcT2||typeof SgcT2.refreshOvenDashboard!=='function'||typeof SgcT2.submitHasilPanggang!=='function'||typeof SgcT2.submitPanggang!=='function'||typeof SgcT2.bukaModalHasilPanggang!=='function'){console.warn('[SASAGU] Tahap 3 belum siap, kewajiban timbang tidak terpasang');return;}
+  function banner(){
+    var area=document.getElementById('t3-active-area');if(!area||!area.parentNode)return;
+    var box=document.getElementById('t3-timbang-wajib');
+    if(!box){box=document.createElement('div');box.id='t3-timbang-wajib';area.parentNode.insertBefore(box,area);}
+    var belum=hppBelumDitimbang(),hari=hppNowLocal().slice(0,10);
+    if(!belum.length){box.innerHTML='';return;}
+    var lewat=belum.filter(function(b){return String(b.waktuOven||'').slice(0,10)<hari}).length;
+    box.innerHTML='<div class="alert-box" style="margin:0 0 12px;border-color:#EF9A9A;background:#FFEBEE"><i class="ti ti-scale" style="color:#C62828"></i><div><strong>Timbang hasil wajib.</strong> '+belum.length+' batch di oven belum ditimbang'+
+      (lewat?' — <strong>'+lewat+' batch dari hari sebelumnya</strong>, batch oven baru tidak bisa dimulai sebelum ditimbang':'')+'.<div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">'+
+      belum.map(function(b){return '<button class="btn sm primary" onclick="SgcT2.bukaModalHasilPanggang(\''+escHtml(b.batchKode)+'\')"><i class="ti ti-scale"></i>Timbang '+escHtml(b.batchKode)+'</button>'}).join('')+'</div></div></div>';}
+  var oro=SgcT2.refreshOvenDashboard;
+  SgcT2.refreshOvenDashboard=function(){var r=oro.apply(this,arguments);try{banner();hppBadge();var pg=document.getElementById('page-hpp');if(pg&&pg.classList.contains('active'))hppRender();}catch(e){}return r;};
+  setTimeout(function(){try{banner();hppBadge();}catch(e){}},1500);
+  /* pilihan "ada hasil rusak?" wajib dijawab */
+  SgcT2.mhpRusakChg=function(){var v=document.getElementById('mhp-ada-rusak').value;
+    if(v==='tidak'){['mhp-cb-upcycle','mhp-cb-waste'].forEach(function(id){document.getElementById(id).checked=false;});SgcT2.mhpToggleUpcycle();SgcT2.mhpToggleWaste();}};
+  var ob=SgcT2.bukaModalHasilPanggang;
+  SgcT2.bukaModalHasilPanggang=function(){var r=ob.apply(this,arguments);var s=document.getElementById('mhp-ada-rusak');if(s)s.value='';return r;};
+  var os=SgcT2.submitHasilPanggang;
+  SgcT2.submitHasilPanggang=function(){
+    var v=(document.getElementById('mhp-ada-rusak')||{}).value,
+      tot=parseFloat(document.getElementById('mhp-total').value)||0,
+      up=document.getElementById('mhp-cb-upcycle').checked?(parseFloat(document.getElementById('mhp-upcycle-jml').value)||0):0,
+      ws=document.getElementById('mhp-cb-waste').checked?(parseFloat(document.getElementById('mhp-waste-jml').value)||0):0;
+    if(!(tot>0)){alert('Total hasil produksi wajib diisi.');return;}
+    if(!v){alert('Pilih dulu: apakah ada hasil yang rusak/gosong/gagal? Timbang hasil wajib diisi lengkap.');return;}
+    if(v==='tidak'&&(up>0||ws>0)){alert('Anda memilih "Tidak ada", tetapi jumlah gagal terisi. Samakan pilihannya.');return;}
+    if(v==='ada'&&!(up>0||ws>0)){alert('Anda memilih "Ada", isi jumlah gagal (daur ulang atau dibuang) dalam gram.');return;}
+    if(up+ws>tot){alert('Jumlah gagal (daur ulang + dibuang) tidak boleh lebih besar dari total hasil produksi.');return;}
+    return os.apply(this,arguments);};
+  /* batch oven baru diblokir bila masih ada batch hari sebelumnya yang belum ditimbang */
+  var op=SgcT2.submitPanggang;
+  SgcT2.submitPanggang=function(){
+    var hari=hppNowLocal().slice(0,10),tunda=hppBelumDitimbang().filter(function(b){return String(b.waktuOven||'').slice(0,10)<hari;});
+    if(tunda.length){alert('Timbang hasil wajib. Masih ada '+tunda.length+' batch dari hari sebelumnya yang belum ditimbang ('+tunda.map(function(b){return b.batchKode}).join(', ')+').\n\nKlik "Timbang" pada peringatan merah di halaman Tahap 3, lalu lanjutkan.');return;}
+    return op.apply(this,arguments);};
+})();
+</script>
+
 </body>
 </html>
