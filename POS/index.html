@@ -9,7 +9,8 @@
 <!-- ===== FIREBASE SDK ===== -->
 <script type="module">
   import { initializeApp } from "https://www.gstatic.com/firebasejs/12.15.0/firebase-app.js";
-  import { getFirestore, doc, getDoc, setDoc, deleteDoc, onSnapshot, collection, query, where, getDocs, runTransaction } from "https://www.gstatic.com/firebasejs/12.15.0/firebase-firestore.js";
+import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'https://www.gstatic.com/firebasejs/12.15.0/firebase-auth.js';
+  import { getFirestore, doc, getDoc, setDoc, deleteDoc, onSnapshot, collection, query, where, getDocs, runTransaction, getDocsFromServer } from "https://www.gstatic.com/firebasejs/12.15.0/firebase-firestore.js";
   // Firebase Auth TIDAK dipakai lagi — login sekarang murni dicek di JavaScript
   // (lihat POS_ACCOUNTS & window.posDoLogin di bagian bawah file).
 
@@ -24,6 +25,32 @@
 
   const app = initializeApp(firebaseConfig);
   const db  = getFirestore(app);
+/* [PERBAIKAN] Login Firebase Authentication. Ubah menjadi true SETELAH akun dan koleksi 'staff' siap. */
+const SGC_WAJIB_LOGIN = false;
+const sgcAuth = getAuth(app);
+if (SGC_WAJIB_LOGIN) onAuthStateChanged(sgcAuth, async (u) => {
+  let boleh = false;
+  if (u) { try { const s = await getDoc(doc(db, 'staff', u.uid)); boleh = s.exists() && s.data().aktif === true; } catch (e) { console.warn(e); } }
+  if (boleh || document.getElementById('sgc-login')) return;
+  const tampil = () => {
+    const el = document.createElement('div'); el.id = 'sgc-login';
+    el.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:#14342b;display:flex;align-items:center;justify-content:center;padding:20px';
+    el.innerHTML = '<form style="background:#fff;color:#111;border-radius:12px;padding:22px;width:100%;max-width:320px;display:flex;flex-direction:column;gap:10px"><b>Login Staf SASAGU</b><input type="email" required placeholder="Email" style="padding:9px"><input type="password" required placeholder="Kata sandi" style="padding:9px"><button style="padding:10px">Masuk</button><small style="color:#B91C1C"></small></form>';
+    document.body.appendChild(el);
+    const [em, pw] = el.querySelectorAll('input'), pesan = el.querySelector('small');
+    el.querySelector('form').onsubmit = async (ev) => {
+      ev.preventDefault(); pesan.textContent = 'Memeriksa...';
+      try {
+        const c = await signInWithEmailAndPassword(sgcAuth, em.value.trim(), pw.value);
+        const s = await getDoc(doc(db, 'staff', c.user.uid));
+        if (!s.exists() || s.data().aktif !== true) { await signOut(sgcAuth); throw new Error('Akun tidak terdaftar sebagai staf.'); }
+        location.reload();
+      } catch (e) { pesan.textContent = e.message; }
+    };
+  };
+  document.body ? tampil() : addEventListener('DOMContentLoaded', tampil);
+});
+
 
   // =====================================================================
   // SKEMA BARU — PER-RECORD, BUKAN 1 DOKUMEN RAKSASA
@@ -173,6 +200,30 @@
   // lewat penyimpanan 1-dokumen-raksasa. Karena sekarang tidak ada lagi
   // penyimpanan seperti itu, nomor PO WAJIB atomik di server juga (sama
   // seperti nomor invoice) supaya tidak bentrok antar device.
+  // Ambil daftar produk LANGSUNG dari server (bukan cache) untuk cek SKU ganda.
+  window.firebaseGetProdukServer = async function(){
+    const snap = await Promise.race([
+      getDocsFromServer(collection(db, 'produk')),
+      new Promise((_, gagal)=>setTimeout(()=>gagal(new Error('Server tidak merespons')), 10000))
+    ]);
+    return snap.docs.map(d=>({ ...d.data(), id:d.id }));
+  };
+
+  // Kunci SKU: hanya satu produk yang bisa memegang satu SKU, walau 2 perangkat menyimpan bersamaan.
+  window.firebaseKunciSku = async function(sku, idProduk){
+    const kunci = doc(db, 'sku_registry', 'produk__'+encodeURIComponent(sku));
+    return await runTransaction(db, async tx=>{
+      const k = await tx.get(kunci);
+      if(k.exists() && k.data().owner!==idProduk){
+        const baru = Date.now()-(k.data().at||0) < 600000; // 10 menit: produk mungkin belum terkirim
+        const p = await tx.get(doc(db, 'produk', k.data().owner));
+        if(baru || (p.exists() && formatSKU(p.data().sku)===sku)) return false;
+      }
+      tx.set(kunci, { sku, owner:idProduk, at:Date.now() });
+      return true;
+    });
+  };
+
   window.firebaseGetNextPoSeq = async function(){
     const next = await runTransaction(db, async (t)=>{
       const snap = await t.get(PO_COUNTER_DOC);
@@ -206,7 +257,15 @@
     for(const rec of (arr||[])){
       if(!rec||rec.id==null) continue;
       const idStr=String(rec.id),str=JSON.stringify(rec); nextMap[idStr]=str;
-      if(prevMap[idStr]!==str){ await setDoc(doc(db,colName,idStr),rec); _lastSynced[colName][idStr]=str; }
+      if(prevMap[idStr]!==str){ if(colName==='transaksi'){
+        /* [PERBAIKAN] status Batal di server tidak boleh tertimpa perangkat berdata lama */
+        await runTransaction(db,async tx=>{
+          const ref=doc(db,colName,idStr), snap=await tx.get(ref), srv=snap.exists()?snap.data():null, kunci={};
+          if(srv&&srv.dibatalkan) ['status','dibatalkan','dibatalkanOleh','dibatalkanAt','alasanBatal','sudahDibayarSaatBatal'].forEach(k=>{ if(srv[k]!==undefined) kunci[k]=srv[k]; });
+          tx.set(ref,{...rec,...kunci});
+        });
+      } else await setDoc(doc(db,colName,idStr),rec);
+      _lastSynced[colName][idStr]=str; }
     }
     for(const oldId of Array.from(_pendingDeletes[colName])){
       if(!(oldId in nextMap)){
@@ -293,7 +352,11 @@
   // mengubah, atau menghapus 1 record, device ini tahu tanpa reload seluruh
   // data. Ini juga jalur WMS mengabari POS kalau WMS mengubah dokumen
   // transaksi langsung (mis. status dibatalkan). ──
-  window.firebaseStartListener = function(onUpdateCallback){
+  /* [PERBAIKAN] HPP aktual dari ERP */
+window.SGC_HPP = {};
+onSnapshot(collection(db,'hpp_produk'), s=>{ s.forEach(d=>{ window.SGC_HPP[d.id]=d.data().hpp; }); }, e=>console.warn('HPP listener:', e.message));
+
+window.firebaseStartListener = function(onUpdateCallback){
     COLLECTIONS.forEach(colName=>{
       try{
         onSnapshot(collection(db, colName), (snap)=>{
@@ -304,7 +367,7 @@
           const localDB=window.posGetDB?window.posGetDB():null;
           if(localDB&&Array.isArray(localDB[colName])){
             const localMap=new Map(localDB[colName].filter(x=>x&&x.id!=null).map(x=>[String(x.id),x]));
-            const merged=arr.filter(remote=>!_pendingDeletes[colName].has(String(remote.id))).map(remote=>{const id=String(remote.id),local=localMap.get(id);localMap.delete(id);const prior=(_lastSynced[colName]||{})[id];return local&&(prior===undefined||JSON.stringify(local)!==prior)?local:remote;});
+            const merged=arr.filter(remote=>!_pendingDeletes[colName].has(String(remote.id))).map(remote=>{const id=String(remote.id),local=localMap.get(id);localMap.delete(id);const prior=(_lastSynced[colName]||{})[id];if(colName==='transaksi'&&remote.dibatalkan) return remote;return local&&(prior===undefined||JSON.stringify(local)!==prior)?local:remote;});
             merged.push(...Array.from(localMap.entries()).filter(([id])=>!_pendingDeletes[colName].has(id)).map(([,rec])=>rec));
             localDB[colName]=merged;
             if(!_lastLocalSnapshot) _lastLocalSnapshot={};
@@ -872,7 +935,7 @@ tr:hover td{background:#fafaf8}
       <div class="fld"><label>Distributor</label><input id="pj-distributor" type="number"></div>
     </div>
     <div class="form-row">
-      <div class="fld"><label>Harga Modal (Rp)</label><input id="p-modal" type="number" placeholder="0"></div>
+      <div class="fld"><label>Harga Modal (Rp) · otomatis dari HPP ERP</label><input id="p-modal" type="number" placeholder="0" readonly style="background:#f3f4f6"></div>
       <div class="fld"><label id="p-stok-label">Stok Awal</label><input id="p-stok" type="number" placeholder="0"><small id="p-stok-hint" style="display:none;color:#B45309;font-size:11px">Stok fisik produk ini disinkronkan otomatis dari WMS dan tidak bisa diubah manual di sini.</small></div>
     </div>
     <div class="form-row">
@@ -1424,6 +1487,7 @@ tr:hover td{background:#fafaf8}
       <div class="fld"><label>Sampai Tanggal</label><input type="date" id="exp-akhir"></div>
       <div class="fld" style="justify-content:flex-end">
         <button class="btn success" style="width:100%" onclick="eksporJSON()">📤 Ekspor JSON</button>
+          <button class="btn success" style="width:100%;margin-top:6px" onclick="exportAkuntansiPOS()">📒 Export Data Accounting (CSV)</button>
       </div>
     </div>
     <span style="font-size:11px;color:#888">File JSON akan berisi data produk, customer, supplier, transaksi, retur &amp; pembayaran pada rentang tanggal yang dipilih. Tinggal upload file-nya ke AI (ChatGPT/Claude/dll) untuk dibantu membuat laporan &amp; analisa.</span>
@@ -2051,7 +2115,7 @@ function setTanggalDefault(id){ const d=new Date(); document.getElementById(id).
 function getSupplierNama(id){ const s=DB.suppliers.find(x=>x.id===id); return s?s.nama:'-'; }
 function getTotalTerjual(pid){
   let total=0;
-  DB.transaksi.forEach(trx=>{ trx.items.forEach(it=>{ if(it.pid===pid) total+=it.qty; }); });
+  DB.transaksi.filter(t=>!t.dibatalkan).forEach(trx=>{ trx.items.forEach(it=>{ if(it.pid===pid) total+=it.qty; }); });
   return total;
 }
 function getProduk(id){ return DB.produk.find(x=>x.id===id); }
@@ -2424,7 +2488,7 @@ function tierLabel(tipe){ const m={agen:'Agen',reseller:'Reseller Pemula',resell
 ===================================================================== */
 function getPembayaranByTrx(trxId){ return (DB.pembayaran||[]).filter(p=>p.trxId===trxId).sort((a,b)=>new Date(a.tanggal)-new Date(b.tanggal)); }
 function getTotalDibayar(trxId){ return getPembayaranByTrx(trxId).reduce((s,p)=>s+p.jumlah,0); }
-function getSisaTagihan(trx){ if(!trx) return 0; if(trx.mode==='tunai') return 0; return Math.max(0, Math.round(trx.total-getTotalDibayar(trx.id))); }
+function getSisaTagihan(trx){ if(!trx || trx.dibatalkan) return 0; if(trx.mode==='tunai') return 0; return Math.max(0, Math.round(trx.total-getTotalDibayar(trx.id))); }
 function statusBayarTrx(trx){
   if(!trx) return 'lunas';
   if(trx.mode==='tunai') return 'lunas';
@@ -2434,6 +2498,7 @@ function statusBayarTrx(trx){
   return 'belum';
 }
 function statusBayarBadge(trx){
+  if(trx && trx.dibatalkan) return '<span class="badge red">Batal</span>';
   const st=statusBayarTrx(trx);
   if(st==='lunas') return '<span class="badge green">Lunas</span>';
   if(st==='sebagian') return '<span class="badge amber">Dibayar Sebagian</span>';
@@ -2446,6 +2511,7 @@ let pembayaranTrxId=null;
 function openModalPembayaran(trxId){
   const trx=DB.transaksi.find(t=>t.id===trxId);
   if(!trx){toast('Transaksi tidak ditemukan!');return;}
+  if(trx.dibatalkan){toast('Invoice ini sudah BATAL, tidak bisa menerima pembayaran.');return;}
   pembayaranTrxId=trxId;
   const c=getCustomer(trx.customerId);
   const sisa=getSisaTagihan(trx);
@@ -2487,6 +2553,7 @@ function togglePbNotes(){
 function simpanPembayaran(){
   const trx=DB.transaksi.find(t=>t.id===pembayaranTrxId);
   if(!trx){toast('Transaksi tidak ditemukan!');return;}
+  if(trx.dibatalkan){toast('Invoice ini sudah BATAL, tidak bisa menerima pembayaran.');return;}
   const jumlah=parseFloat(document.getElementById('pb-jumlah').value)||0;
   const metode=document.getElementById('pb-metode').value;
   const notes=document.getElementById('pb-notes').value.trim();
@@ -2931,7 +2998,7 @@ async function prosesJual(){
   const buildItems=()=>cart.map(c=>{
     const p=getProduk(c.pid);
     const hargaFinal=hargaEfektifCart(c,p,cust);
-    const item={pid:c.pid,sku:p.sku||'',nama:p.nama,qty:c.qty,harga:hargaFinal,modal:p.modal,supplierId:p.supplierId};
+    const item={pid:c.pid,sku:p.sku||'',nama:p.nama,qty:c.qty,harga:hargaFinal,modal:modalProduk(p),supplierId:p.supplierId};
     if(isKonsinyasiToko(cust)){
       item.hargaAsli=p.harga;
       item.diskonPersenItem=p.harga>0?Math.round((1-hargaFinal/p.harga)*100):0;
@@ -3498,9 +3565,19 @@ function angkaTerbilang(n){
 /* =====================================================================
    PRODUK
 ===================================================================== */
-function generateSKU(){
-  const idx=DB.produk.length+1;
-  return 'PRD-'+String(idx).padStart(3,'0');
+// Format SKU standar: huruf besar, tanpa spasi, dipisah strip.
+function modalProduk(p){ const h=(window.SGC_HPP||{})[formatSKU(p.sku)]; return h!=null ? h : (Number(p.modal)||0); }
+function formatSKU(input){
+  return String(input||'').trim().toUpperCase().replace(/\s+/g,'-').replace(/\//g,'-');
+}
+
+// Nomor otomatis = nomor PRD tertinggi + 1 (bukan jumlah produk + 1).
+function generateSKU(daftar){
+  const max=(daftar||DB.produk).reduce((m,p)=>{
+    const cocok=/^PRD-(\d+)$/.exec(formatSKU(p.sku));
+    return cocok?Math.max(m,Number(cocok[1])):m;
+  },0);
+  return 'PRD-'+String(max+1).padStart(3,'0');
 }
 
 function hitungKubikasiProduk(){
@@ -3512,9 +3589,19 @@ function hitungKubikasiProduk(){
   document.getElementById('p-kubikasi-udara').value = vol>0 ? +(vol/6000).toFixed(3) : '';
 }
 
-function simpanProduk(){
+let _sedangSimpanProduk=false;
+async function simpanProduk(){
+  if(_sedangSimpanProduk) return; // cegah klik ganda
+  _sedangSimpanProduk=true;
+  try{ await _simpanProduk(); }
+  finally{ _sedangSimpanProduk=false; }
+}
+
+async function _simpanProduk(){
   const nama=document.getElementById('p-nama').value.trim();
-  const sku=(document.getElementById('p-sku').value.trim())||generateSKU();
+  const skuInput=document.getElementById('p-sku').value.trim();
+  let sku='';
+  let idBaru=null;
   const supplierId=document.getElementById('p-supplier').value;
   const kategori=document.getElementById('p-kategori').value.trim();
   const harga=parseFloat(document.getElementById('p-harga').value)||0;
@@ -3538,6 +3625,38 @@ function simpanProduk(){
   if(!supplierId){toast('Pilih supplier terlebih dahulu!');return;}
   if(harga<=0){toast('Harga jual harus lebih dari 0!');return;}
 
+  const idEdit=editProdukId;
+  const lama=idEdit?getProduk(idEdit):null;
+  if(lama && skuInput===String(lama.sku||'').trim() && skuInput){
+    // SKU tidak diubah: biarkan persis seperti semula agar stok WMS tetap tersambung.
+    sku=lama.sku;
+  } else {
+    let diServer;
+    try{ diServer=await window.firebaseGetProdukServer(); }
+    catch(err){
+      console.error('Cek SKU gagal:',err);
+      alert('Produk BELUM disimpan.\nSKU tidak bisa dicek ke server. Periksa koneksi internet lalu coba lagi.');
+      return;
+    }
+    if(editProdukId!==idEdit) return; // form sudah berganti saat menunggu
+    const semua=diServer.concat(DB.produk); // termasuk produk lokal yang belum terkirim
+    sku=formatSKU(skuInput)||generateSKU(semua);
+    const bentrok=semua.find(x=>x.id!==idEdit && formatSKU(x.sku)===sku);
+    if(bentrok){
+      alert('SKU "'+sku+'" sudah dipakai oleh produk "'+(bentrok.nama||'-')+'".\nProduk TIDAK disimpan. Gunakan SKU lain.');
+      return;
+    }
+    if(lama && lama.sku && sku!==lama.sku &&
+       !confirm('SKU akan berubah dari "'+lama.sku+'" menjadi "'+sku+'".\nStok, rak WMS, dan tautan resep ERP pada SKU lama TIDAK ikut pindah.\nLanjutkan?')) return;
+    idBaru=idEdit||uid();
+    let dapat=false;
+    try{ dapat=await window.firebaseKunciSku(sku, idBaru); }
+    catch(err){ console.error('Kunci SKU gagal:',err); alert('Produk BELUM disimpan.\nSKU tidak bisa dikunci di server. Periksa koneksi lalu coba lagi.'); return; }
+    if(!dapat){ alert('SKU "'+sku+'" baru saja dipakai perangkat lain.\nProduk TIDAK disimpan.'); return; }
+    if(editProdukId!==idEdit) return;
+    document.getElementById('p-sku').value=sku;
+  }
+
   if(editProdukId){
     const p=getProduk(editProdukId);
     // CATATAN: 'stok' SENGAJA tidak disertakan di sini. Untuk produk yang sudah
@@ -3552,7 +3671,7 @@ function simpanProduk(){
   } else {
     // Produk baru belum dikenal WMS, jadi stok awal boleh diisi manual di sini.
     // Setelah tersimpan, perubahan stok selanjutnya wajib lewat WMS.
-    DB.produk.push({id:uid(),nama,sku,supplierId,kategori,harga,hargaReseller,hargaGrosir,hargaResellerPro,hargaDistributor,modal,stok,stokReserved:0,satuan,beratAktual,dimP,dimL,dimT,kubikasiLaut,kubikasiUdara,hargaMatrix:{jakarta:_pj}});
+    DB.produk.push({id:idBaru||uid(),nama,sku,supplierId,kategori,harga,hargaReseller,hargaGrosir,hargaResellerPro,hargaDistributor,modal,stok,stokReserved:0,satuan,beratAktual,dimP,dimL,dimT,kubikasiLaut,kubikasiUdara,hargaMatrix:{jakarta:_pj}});
     toast('Produk berhasil ditambahkan!');
   }
   saveDB(); resetFormProduk(); renderTabelProduk();
@@ -3583,7 +3702,7 @@ function editProduk(id){
   document.getElementById('p-harga-reseller-pro').value=p.hargaResellerPro||'';
   document.getElementById('p-harga-distributor').value=p.hargaDistributor||'';
   { const mj=(p.hargaMatrix&&p.hargaMatrix.jakarta)||{}; TIPE_MATRIX.forEach(k=>{ const e=document.getElementById('pj-'+k.replace('_','-')); if(e) e.value=mj[k]||''; }); }
-  document.getElementById('p-modal').value=p.modal;
+  document.getElementById('p-modal').value=modalProduk(p);
   document.getElementById('p-stok').value=p.stok;
   document.getElementById('p-stok').disabled=true;
   document.getElementById('p-stok-label').textContent='Stok Saat Ini (dari WMS)';
@@ -3629,7 +3748,7 @@ function renderTabelProduk(){
       <div style="font-size:11px;color:#0C447C">RP: ${fmt(p.hargaResellerPro>0?p.hargaResellerPro:p.harga)}</div>
       <div style="font-size:11px;color:#4C1D95">D: ${fmt(p.hargaDistributor>0?p.hargaDistributor:p.harga)}</div>
     </td>
-    <td>${fmt(p.modal)}</td>
+    <td>${fmt(modalProduk(p))}</td>
     <td><span class="badge ${p.stok<=5?'red':p.stok<=20?'amber':'green'}">${p.stok}</span>${p.stokReserved>0?`<div style="font-size:10px;color:#92400E;margin-top:2px">⏳ ${p.stokReserved} terjual, tunggu konfirmasi WMS${(typeof posIsSuperAdmin==='function'&&posIsSuperAdmin())?` <button class="btn sm" style="padding:1px 6px;font-size:10px;margin-top:2px" onclick="rekonsiliasiStokReserved('${p.id}')" title="Gunakan HANYA jika sudah dicek manual di WMS bahwa barang ini memang sudah dikemas & diserahkan ke kurir">✅ Konfirmasi Manual</button>`:''}</div>`:''}</td>
     <td>${p.satuan}</td>
     <td>${p.beratAktual?p.beratAktual+' g':'-'}</td>
@@ -3829,6 +3948,7 @@ function cariTransaksiRetur(){
   if(!noNota){toast('Masukkan nomor nota terlebih dahulu!');return;}
   const trx=DB.transaksi.find(t=>t.id.toUpperCase()===noNota);
   if(!trx){toast('Transaksi tidak ditemukan!');return;}
+  if(trx.dibatalkan){toast('Invoice ini sudah BATAL, tidak bisa diretur.');return;}
   returTrxSelected=trx;
 
   const c=getCustomer(trx.customerId);
@@ -4108,6 +4228,26 @@ function initEksporJSON(){
   if(elM&&!elM.value){ const d=new Date(); d.setDate(d.getDate()-30); elM.value=d.toISOString().split('T')[0]; }
 }
 
+function sgcUnduhCSV(nama, rows){
+  if(!rows.length){ alert('Tidak ada data untuk diekspor.'); return; }
+  var kolom=Object.keys(rows[0]);
+  var sel=function(v){ var s=v==null?'':String(v); if(typeof v==='string'&&/^[=+\-@]/.test(s)) s="'"+s; return '"'+s.replace(/"/g,'""')+'"'; };
+  var csv='\ufeff'+[kolom].concat(rows.map(function(r){return kolom.map(function(k){return r[k];});})).map(function(r){return r.map(sel).join(',');}).join('\r\n');
+  var a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'})); a.download=nama; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(function(){URL.revokeObjectURL(a.href);},1000);
+}
+function exportAkuntansiPOS(){
+  const a=document.getElementById('exp-mulai').value, b=document.getElementById('exp-akhir').value;
+  if(!a||!b||a>b){ toast('Pilih rentang tanggal yang benar!'); return; }
+  const dA=new Date(a+'T00:00:00'), dB=new Date(b+'T23:59:59');
+  const masuk=v=>{ if(!v) return false; const d=new Date(String(v).length===10?v+'T00:00:00':v); return d>=dA&&d<=dB; };
+  const item=(DB.transaksi||[]).filter(t=>masuk(t.tgl)).flatMap(t=>(t.items||[]).map((i,n)=>{ const p=getProduk(i.pid)||{}; return {
+    invoice:t.id, tanggal:t.tgl, gudang:t.gudangId||'jayapura', mode:t.mode, batal:t.dibatalkan?'YA':'', sku:p.sku||'', nama:p.nama||i.nama||'',
+    qty:i.qty, harga:i.harga, modal:i.modal, total_invoice:n===0?t.total:'' }; }));
+  const bayar=(DB.pembayaran||[]).filter(x=>masuk(x.tanggal)).map(x=>({invoice:x.trxId,tanggal:x.tanggal,jumlah:x.jumlah,metode:x.metode,catatan:x.notes||''}));
+  sgcUnduhCSV('sasagu_penjualan_'+a+'_'+b+'.csv', item);
+  if(bayar.length) setTimeout(()=>sgcUnduhCSV('sasagu_pembayaran_'+a+'_'+b+'.csv', bayar), 600);
+}
 function eksporJSON(){
   const mulai=document.getElementById('exp-mulai').value;
   const akhir=document.getElementById('exp-akhir').value;
@@ -4119,7 +4259,8 @@ function eksporJSON(){
 
   const inRange=(iso)=>{ if(!iso) return false; const d=new Date(iso); return d>=dMulai&&d<=dAkhir; };
 
-  const transaksi=(DB.transaksi||[]).filter(t=>inRange(t.tgl));
+  const transaksi=(DB.transaksi||[]).filter(t=>!t.dibatalkan && inRange(t.tgl));
+  const transaksiDibatalkan=(DB.transaksi||[]).filter(t=>t.dibatalkan && inRange(t.tgl));
   const retur=(DB.retur||[]).filter(r=>inRange(r.tanggal));
   const pembayaran=(DB.pembayaran||[]).filter(p=>inRange(p.tanggal));
   const followup=(DB.followup||[]).filter(f=>inRange(f.tglDibuat)||inRange(f.tglJatuhTempo));
@@ -4129,8 +4270,10 @@ function eksporJSON(){
     keterangan:'Ekspor data POS untuk laporan & analisa (siap diunggah ke AI)',
     periode:{ mulai, akhir },
     tanggalEkspor:new Date().toISOString(),
+    transaksiDibatalkan,
     ringkasan:{
       jumlahTransaksi:transaksi.length,
+      jumlahDibatalkan:transaksiDibatalkan.length,
       jumlahRetur:retur.length,
       jumlahPembayaran:pembayaran.length,
       jumlahFollowUp:followup.length
@@ -4180,7 +4323,7 @@ function renderLaporan(){
   let totalOmzet=0,totalLaba=0,totalItem=0,totalRetur=0;
   const perProduk={};
 
-  transaksi.forEach(t=>{
+  transaksi.filter(t=>!t.dibatalkan).forEach(t=>{
     t.items.forEach(it=>{
       if(sup&&it.supplierId!==sup)return;
       if(!perProduk[it.pid])perProduk[it.pid]={nama:it.nama,sku:it.sku||'',supplierId:it.supplierId,terjual:0,omzet:0,modal:0,retur:0};
@@ -4230,7 +4373,7 @@ function renderLaporan(){
       const c=getCustomer(t.customerId);
       return `<tr style="${t.dibatalkan?'opacity:.55':''}">
         <td>${fmtTgl(t.tgl)}</td>
-        <td><span class="sku-chip">${t.id}</span>${t.dibatalkan?' <span class="badge red" title="'+(t.alasanBatal||'')+'">❌ Dibatalkan Gudang</span>':''}</td>
+        <td><span class="sku-chip">${t.id}</span>${t.dibatalkan?' <span class="badge red" title="'+(t.alasanBatal||'')+'">❌ Order Dibatalkan WMS</span><div style="font-size:10px;color:#A32D2D">'+(t.alasanBatal||'')+(t.sudahDibayarSaatBatal>0?' · Sudah dibayar '+fmt(t.sudahDibayarSaatBatal)+', cek pengembalian':'')+'</div>':''}</td>
         <td><span class="badge ${t.mode==='tunai'?'green':'blue'}">${t.mode==='tunai'?'Tunai':'Kredit'}</span></td>
         <td>${c?c.nama:'-'}</td>
         <td>${t.items.length} produk</td>
@@ -4448,7 +4591,7 @@ function initCRMDB(){
 }
 
 function getCustomerStats(customerId){
-  const trxList=DB.transaksi.filter(t=>t.customerId===customerId);
+  const trxList=DB.transaksi.filter(t=>t.customerId===customerId && !t.dibatalkan);
   const totalBelanja=trxList.reduce((s,t)=>s+t.total,0);
   const totalTrx=trxList.length;
   const lastTrx=trxList.length?trxList.reduce((a,b)=>new Date(a.tgl)>new Date(b.tgl)?a:b):null;
@@ -4946,7 +5089,7 @@ function renderDashboard(){
   /* --- KPI Metrics --- */
   const today=new Date();
   const todayStr=today.toDateString();
-  const trxHari=DB.transaksi.filter(t=>new Date(t.tgl).toDateString()===todayStr);
+  const trxHari=DB.transaksi.filter(t=>!t.dibatalkan && new Date(t.tgl).toDateString()===todayStr);
   const omzetHari=trxHari.reduce((s,t)=>s+t.total,0);
   const labaHari=trxHari.reduce((s,t)=>s+t.items.reduce((a,it)=>a+(it.harga-(it.modal||0))*it.qty,0),0);
   const itemHari=trxHari.reduce((s,t)=>s+t.items.reduce((a,it)=>a+it.qty,0),0);
@@ -4960,7 +5103,7 @@ function renderDashboard(){
   `;
 
   /* --- Kinerja Per Produk --- */
-  const trxF=DB.transaksi.filter(t=>filterByPeriode(t.tgl,periode));
+  const trxF=DB.transaksi.filter(t=>!t.dibatalkan && filterByPeriode(t.tgl,periode));
   const perProduk={};
   DB.produk.forEach(p=>{ perProduk[p.id]={nama:p.nama,sku:p.sku,hpp:p.modal||0,harga:p.harga,stok:p.stok,terjual:0,omzet:0}; });
   trxF.forEach(t=>t.items.forEach(it=>{
@@ -5045,7 +5188,7 @@ function generateLapShift(){
   // Kalau shift malam: selesai hari berikutnya
   if(selesai<=mulai) selesai.setDate(selesai.getDate()+1);
 
-  const trxShift=DB.transaksi.filter(t=>{
+  const trxShift=DB.transaksi.filter(t=>!t.dibatalkan).filter(t=>{
     const d=new Date(t.tgl);
     return d>=mulai && d<selesai;
   }).filter(t=>{
@@ -5445,7 +5588,33 @@ function previewImportCSV(input){
 }
 
 // Eksekusi simpan semua produk valid
-function eksekusiImportProduk(){
+let _sedangImpor=false;
+async function eksekusiImportProduk(){
+  if(_sedangImpor) return;
+  _sedangImpor=true;
+  try{ await _eksekusiImportProduk(); }
+  finally{ _sedangImpor=false; }
+}
+
+// Tentukan SKU & id tiap baris; baris yang SKU-nya sudah dipakai ditolak.
+async function siapkanImpor(baris){
+  const server=await window.firebaseGetProdukServer();
+  const semua=server.concat(DB.produk);
+  const terpakai=new Set(semua.map(p=>formatSKU(p.sku)).filter(Boolean));
+  const nama=new Set(semua.map(p=>String(p.nama||'').toLowerCase()));
+  const lolos=[], ditolak=[];
+  for(const r of baris){
+    if(nama.has(r.nama.toLowerCase())){ ditolak.push('Baris '+r.row+': nama sudah ada ('+r.nama+')'); continue; }
+    const id='P-'+uid();
+    const sku=formatSKU(r.sku)||'SKU-'+Date.now().toString(36).toUpperCase()+'-'+Math.random().toString(36).slice(2,6).toUpperCase();
+    if(terpakai.has(sku) || !(await window.firebaseKunciSku(sku,id))){ ditolak.push('Baris '+r.row+': SKU '+sku+' sudah dipakai'); continue; }
+    terpakai.add(sku); nama.add(r.nama.toLowerCase());
+    lolos.push({...r, skuFinal:sku, idFinal:id});
+  }
+  return {lolos, ditolak};
+}
+
+async function _eksekusiImportProduk(){
   const rows = window._importProdukRows;
   if(!rows || rows.length===0){ if(typeof toast==='function') toast('Tidak ada data untuk diimport.'); return; }
   const valid = rows.filter(r=>r.valid);
@@ -5454,9 +5623,14 @@ function eksekusiImportProduk(){
   // Pastikan DB tersedia (variabel global DB aplikasi asli)
   if(typeof DB === 'undefined'){ if(typeof toast==='function') toast('Database belum siap.'); return; }
 
+  let siap;
+  try{ siap=await siapkanImpor(valid); }
+  catch(err){ console.error('Impor gagal:',err); alert('Impor DIBATALKAN, belum ada produk yang ditambahkan.\nSKU tidak bisa dicek ke server. Periksa koneksi lalu coba lagi.'); return; }
+  if(siap.ditolak.length) alert(siap.ditolak.length+' baris TIDAK diimpor:\n'+siap.ditolak.slice(0,15).join('\n')+(siap.ditolak.length>15?'\n...':''));
+
   const baseTs = Date.now();
-  let added=0, skipped=0;
-  valid.forEach((r, idx)=>{
+  let added=0, skipped=siap.ditolak.length;
+  siap.lolos.forEach((r, idx)=>{
     const uniqueTs = baseTs + idx;
     // Cek/buat supplier
     let suppId = '';
@@ -5468,19 +5642,10 @@ function eksekusiImportProduk(){
       } else { suppId = found.id; }
     }
 
-    // Buat SKU unik
-    const sku = r.sku
-      ? r.sku
-      : 'SKU-'+uniqueTs.toString(36).toUpperCase()+'-'+Math.random().toString(36).slice(2,4).toUpperCase();
-
-    // Cek duplikat nama
-    const dupNama = DB.produk.find(p=>p.nama.toLowerCase()===r.nama.toLowerCase());
-    if(dupNama){ skipped++; return; }
-
     DB.produk.push({
-      id:       'P-'+uniqueTs+'-'+Math.random().toString(36).slice(2,6),
+      id:       r.idFinal,
       nama:     r.nama,
-      sku,
+      sku:      r.skuFinal,
       supplierId: suppId,
       kategori: r.kategori||'',
       harga:    r.harga,
@@ -5506,7 +5671,7 @@ function eksekusiImportProduk(){
   if(typeof renderSupplierOptions === 'function') renderSupplierOptions();
   if(typeof renderTabelSupplier === 'function') renderTabelSupplier();
 
-  if(typeof toast==='function') toast('✅ '+added+' produk berhasil diimport'+(skipped>0?' ('+skipped+' dilewati karena nama duplikat)':'')+'!');
+  if(typeof toast==='function') toast('✅ '+added+' produk berhasil diimport'+(skipped>0?' ('+skipped+' dilewati karena nama/SKU ganda)':'')+'!');
   tutupImportProduk();
 }
 
