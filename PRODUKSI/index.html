@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html>
 <head>
@@ -707,7 +706,8 @@ code{font-family:var(--font-mono,monospace);font-size:11px;background:var(--surf
     <span class="role-tag" id="role-display" style="background:#E8EAF6;color:#283593"><i class="ti ti-shield-lock" aria-hidden="true"></i><span id="role-text">Owner</span></span>
     <button class="btn sm" onclick="openModal('modal-role')"><i class="ti ti-switch-horizontal" aria-hidden="true"></i>Ganti peran</button>
     <button class="btn sm" onclick="exportDataJSON()" title="Export semua data untuk analisis AI" style="background:var(--brand);color:#fff;border-color:var(--brand)"><i class="ti ti-download"></i>Export Data</button>
-    <button class="btn sm" id="btn-sync-firebase" onclick="syncToFirebase()" title="Simpan semua data ke Firebase" style="display:none;background:#1a73e8;color:#fff;border-color:#1a73e8"><i class="ti ti-cloud-upload"></i>Sync Firebase</button>
+    <button class="btn sm" onclick="exportAkuntansiERP()">📒 Export Data Accounting</button>
+  <button class="btn sm" id="btn-sync-firebase" onclick="syncToFirebase()" title="Simpan semua data ke Firebase" style="display:none;background:#1a73e8;color:#fff;border-color:#1a73e8"><i class="ti ti-cloud-upload"></i>Sync Firebase</button>
   </div>
 </div>
 
@@ -1405,6 +1405,7 @@ code{font-family:var(--font-mono,monospace);font-size:11px;background:var(--surf
   </div>
 </div>
 
+<script>function sgcNormSKU(v){ return String(v||'').trim().toUpperCase().replace(/\s+/g,'-').replace(/\//g,'-'); }</script>
 <script>
 /* ───────────── STATE ───────────── */
 var currentRole = 'owner';
@@ -1497,6 +1498,19 @@ function resepFirebaseDelete(sku){
    simpanEksekusi), dan setiap item baru langsung dikirim ke Firestore
    di latar belakang (fire-and-forget) lewat window._sgcSaveItem — tidak
    perlu menunggu klik tombol "Sync Firebase" lagi. ── */
+function sgcUnduhCSV(nama, rows){
+  if(!rows.length){ alert('Tidak ada data untuk diekspor.'); return; }
+  var kolom=Object.keys(rows[0]);
+  var sel=function(v){ var s=v==null?'':String(v); if(typeof v==='string'&&/^[=+\-@]/.test(s)) s="'"+s; return '"'+s.replace(/"/g,'""')+'"'; };
+  var csv='\ufeff'+[kolom].concat(rows.map(function(r){return kolom.map(function(k){return r[k];});})).map(function(r){return r.map(sel).join(',');}).join('\r\n');
+  var a=document.createElement('a'); a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'})); a.download=nama; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(function(){URL.revokeObjectURL(a.href);},1000);
+}
+function exportAkuntansiERP(){
+  var lihat={};
+  sgcUnduhCSV('sasagu_pembelian.csv', (window.pembelianData||pembelianData||[]).filter(function(p){ var k=p.id||JSON.stringify(p); if(lihat[k]) return false; lihat[k]=1; return true; })
+    .map(function(p){ return {id:p.id,tanggal:p.tgl,supplier:p.supplier,nota:p.nota,kode:p.kode,nama:p.nama,qty:p.qtyKemasan,satuan_kemasan:p.satKemasan,total_harga:p.totalHarga,sumber:p.sumber}; }));
+}
 var PEMBELIAN_LS = 'sgc_pembelian_v1';
 var RENCANA_LS = 'sgc_rencana_v1';
 var EKSEKUSI_LS = 'sgc_eksekusi_v1';
@@ -2974,7 +2988,21 @@ function buatResepBaru(){
   updateRPreview();
 }
 
-function saveResep(){
+function formatKode(v){ return String(v||'').trim().toUpperCase().replace(/\s+/g,'-').replace(/\//g,'-'); }
+/* Daftar kode yang muncul lebih dari sekali. */
+function kodeGanda(daftar){
+  var n={};
+  daftar.forEach(function(k){ k=formatKode(k).replace(/[^A-Z0-9_\-]/g,'_'); if(k) n[k]=(n[k]||0)+1; });
+  return Object.keys(n).filter(function(k){ return n[k]>1; });
+}
+var sedangSimpanResep=false;
+async function saveResep(){
+  if(sedangSimpanResep) return;
+  sedangSimpanResep=true;
+  try{ await _saveResep(); }
+  finally{ sedangSimpanResep=false; }
+}
+async function _saveResep(){
   try{ sgcBekukanSemuaPemakaian(); }catch(e){}
   var nama=document.getElementById('mr-nama').value.trim();
   var sku=document.getElementById('mr-sku').value.trim().toUpperCase();
@@ -2988,14 +3016,23 @@ function saveResep(){
   window.resepData = resepArr;
   resepData = resepArr;
   if(idx<0 && !sku) sku=genKodeResep();
+  var skuLama=idx>=0&&resepArr[idx]?String(resepArr[idx].sku||''):'';
+  var skuTetap=!!skuLama && skuLama.trim().toUpperCase()===sku;
+  sku=skuTetap?skuLama:formatKode(sku);
   if(!nama||!sku){alert('Nama produk dan SKU wajib diisi');return;}
   document.getElementById('mr-sku').value=sku;
   /* SKU tidak boleh menunjuk ke resep lain. Ini guard kedua selain readonly. */
-  var duplicate=resepArr.some(function(r,i){return i!==idx && String(r.sku||'').toUpperCase()===sku;});
+  var duplicate=!skuTetap && resepArr.some(function(r,i){return i!==idx && formatKode(r.sku)===sku;});
   if(duplicate){alert('SKU '+sku+' sudah dipakai resep lain. Form dibatalkan agar resep lama tidak tertimpa.');return;}
   var bahan=getIngsFromForm();
   if(!bahan.length){alert('Tambahkan minimal 1 bahan');return;}
   var tut=getTutFromForm();
+  if(!skuTetap){
+    var dapat=false;
+    try{ dapat=await window.sgcKunciKode('resep','sku',sku); }
+    catch(err){ console.error(err); alert('Resep BELUM disimpan.\nSKU tidak bisa dicek ke server. Periksa koneksi lalu coba lagi.'); return; }
+    if(!dapat){ alert('SKU '+sku+' sudah dipakai di server.\nResep TIDAK disimpan.'); return; }
+  }
   var expDough=tut._expiredDough||null;
   delete tut._expiredDough;
   var obj={nama:nama,sku:sku,jenis:resepJenisKey(document.getElementById('mr-jenis').value),
@@ -7114,7 +7151,7 @@ window.SgcSku._appendSkuBlock=function(wrap,prefill,idx){
     '</div>'+
     '<div class="field-row">'+
       '<div class="field"><label>SKU / Barcode <span style="color:red">*</span></label>'+
-        '<input data-f="skuCode" value="'+(f.skuCode||'')+'" placeholder="SAS-001" oninput="this.value=this.value.toUpperCase()"></div>'+
+        '<input data-f="skuCode" value="'+(f.skuCode||'')+'" placeholder="Pilih dari SKU Produk POS" readonly></div>'+
       '<div class="field"><label>Nama Produk <span style="color:red">*</span></label>'+
         '<input data-f="namaProduk" value="'+(f.namaProduk||'')+'" placeholder="Moriloka Sago Cookies 200gr"></div>'+
     '</div>'+
@@ -7159,7 +7196,10 @@ window.SgcSku.simpan=function(){
     var g=function(f){var el=blk.querySelector('[data-f="'+f+'"]');return el?el.value.trim():'';}
     var gp=function(pkg,f){var el=blk.querySelector('[data-pkg="'+pkg+'"][data-f="'+f+'"]');return el?el.value.trim():'';}
     var skuCode=g('skuCode'); var namaProduk=g('namaProduk');
-    if(!skuCode){alert('SKU / Barcode wajib diisi.');valid=false;return;}
+    if(!skuCode){alert('SKU wajib dipilih dari POS.');valid=false;return;}
+    var prodPos=((window.SgcPosSync||{}).produkPos||[]).find(function(p){return sgcNormSKU(p.sku)===sgcNormSKU(skuCode);});
+    if(!(window.SgcPosSync||{}).connected||!prodPos){alert('SKU "'+skuCode+'" tidak ada di POS atau POS belum tersambung.\nBuat produknya di POS dulu, lalu pilih dari daftar.');valid=false;return;}
+    skuCode=prodPos.sku;
     if(!namaProduk){alert('Nama produk wajib diisi.');valid=false;return;}
     var makePkg=function(pname){
       var bahanStr=gp(pname,'bahan');
@@ -9018,7 +9058,18 @@ window.openPilihProduk=function(){
     document.getElementById('mb-title').textContent='Tambah bahan baku';
     SgcGudang.isiDropdownBahan(null);
   };
-  window.saveBahan=function(){
+  /* Format kode standar: huruf besar, tanpa spasi, dipisah strip. */
+  function formatSKU(input){
+    return String(input||'').trim().toUpperCase().replace(/\s+/g,'-').replace(/\//g,'-');
+  }
+  var sedangSimpanBahan=false;
+  window.saveBahan=async function(){
+    if(sedangSimpanBahan) return; /* cegah klik ganda */
+    sedangSimpanBahan=true;
+    try{ await simpanBahan(); }
+    finally{ sedangSimpanBahan=false; }
+  };
+  async function simpanBahan(){
     var nama=document.getElementById('mb-nama').value.trim();
     if(!nama){alert('Nama bahan wajib diisi');return;}
     var idx=parseInt(document.getElementById('mb-idx').value);
@@ -9036,14 +9087,45 @@ window.openPilihProduk=function(){
       ket:document.getElementById('mb-ket').value,
       hargaBeliTerakhir:idx>=0?bahanData[idx].hargaBeliTerakhir:null
     });
-    if(idx>=0){bahanData[idx]=obj;}else{
+    if(idx>=0){
+      /* Kode bahan lama dipakai di pembelian & resep, jadi tidak boleh berubah. */
+      if(obj.kode!==bahanData[idx].kode){
+        alert('Kode bahan yang sudah ada tidak bisa diubah.\nPerubahan TIDAK disimpan. Kembalikan "Bentuk" seperti semula, atau buat bahan baru.');
+        return;
+      }
+      bahanData[idx]=obj;
+    }else{
+      obj.kode=formatSKU(obj.kode);
       if(!obj.kode){alert('Generate kode dulu');return;}
-      if(bahanData.find(function(b){return b.kode===obj.kode})){alert('Kode sudah ada');return;}
+      var diServer;
+      try{ diServer=await window.sgcGetBahanServer(); }
+      catch(err){
+        console.error('Cek kode bahan gagal:',err);
+        alert('Bahan BELUM disimpan.\nKode tidak bisa dicek ke server. Periksa koneksi internet lalu coba lagi.');
+        return;
+      }
+      var semua=diServer.concat(bahanData);
+      var bentrok=semua.find(function(b){return formatSKU(b.kode)===obj.kode});
+      if(bentrok){
+        var awalan=obj.kode.split('-')[0], max=0;
+        semua.forEach(function(b){
+          var bagian=formatSKU(b.kode).split('-'), n=parseInt(bagian[1],10);
+          if(bagian[0]===awalan && n>max) max=n;
+        });
+        var saran=awalan+'-'+String(max+1).padStart(3,'0');
+        document.getElementById('mb-kode').value=saran;
+        alert('Kode "'+obj.kode+'" sudah dipakai oleh "'+(bentrok.nama||'-')+'".\nBahan TIDAK disimpan.\n\nKode sudah diganti menjadi "'+saran+'". Klik Simpan lagi.');
+        return;
+      }
+      var dapat=false;
+      try{ dapat=await window.sgcKunciKode('bahan','kode',obj.kode); }
+      catch(err){ console.error(err); alert('Bahan BELUM disimpan.\nKode tidak bisa dikunci di server. Periksa koneksi lalu coba lagi.'); return; }
+      if(!dapat){ alert('Kode "'+obj.kode+'" baru saja dipakai perangkat lain.\nBahan TIDAK disimpan. Muat ulang halaman, lalu coba lagi.'); return; }
       bahanData.push(obj);
     }
     bahanSave(); bahanFirebaseSync(obj);
     closeModal('modal-bahan'); clearBahanForm(); renderBahan(); renderDash();
-  };
+  }
   window.renderBahan=function(){
     var q=(document.getElementById('bahan-search').value||'').toLowerCase();
     var rows=bahanData.filter(function(b){return !q||b.kode.toLowerCase().includes(q)||b.nama.toLowerCase().includes(q)});
@@ -9129,7 +9211,8 @@ window.openPilihProduk=function(){
    4. Daftarkan app, copy firebaseConfig-nya ke sini
    ════════════════════════════════════════════════════ */
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js';
-import { getFirestore, collection, doc, getDocs, writeBatch, setDoc, deleteDoc, onSnapshot } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js';
+import { getFirestore, collection, doc, getDocs, writeBatch, setDoc, deleteDoc, onSnapshot, getDocsFromServer, runTransaction, getDoc, getDocFromServer } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js';
+import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js';
 /* Diganti 16 Agu 2026: import getAuth/signInWithEmailAndPassword DIHAPUS.
    Produksi sempat login Firebase Auth pakai akun hardcode, tapi akun-akun
    itu TIDAK terdaftar di Firebase Authentication project "sasagu-allnew"
@@ -9161,6 +9244,32 @@ if (FB_CONFIGURED) {
   try {
     const app = initializeApp(firebaseConfig);
     _db = getFirestore(app);
+
+/* [PERBAIKAN] Login Firebase Authentication. Ubah menjadi true SETELAH akun dan koleksi 'staff' siap. */
+const SGC_WAJIB_LOGIN = false;
+const sgcAuth = getAuth(app);
+if (SGC_WAJIB_LOGIN) onAuthStateChanged(sgcAuth, async (u) => {
+  let boleh = false;
+  if (u) { try { const s = await getDoc(doc(_db, 'staff', u.uid)); boleh = s.exists() && s.data().aktif === true; } catch (e) { console.warn(e); } }
+  if (boleh || document.getElementById('sgc-login')) return;
+  const tampil = () => {
+    const el = document.createElement('div'); el.id = 'sgc-login';
+    el.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:#14342b;display:flex;align-items:center;justify-content:center;padding:20px';
+    el.innerHTML = '<form style="background:#fff;color:#111;border-radius:12px;padding:22px;width:100%;max-width:320px;display:flex;flex-direction:column;gap:10px"><b>Login Staf SASAGU</b><input type="email" required placeholder="Email" style="padding:9px"><input type="password" required placeholder="Kata sandi" style="padding:9px"><button style="padding:10px">Masuk</button><small style="color:#B91C1C"></small></form>';
+    document.body.appendChild(el);
+    const [em, pw] = el.querySelectorAll('input'), pesan = el.querySelector('small');
+    el.querySelector('form').onsubmit = async (ev) => {
+      ev.preventDefault(); pesan.textContent = 'Memeriksa...';
+      try {
+        const c = await signInWithEmailAndPassword(sgcAuth, em.value.trim(), pw.value);
+        const s = await getDoc(doc(_db, 'staff', c.user.uid));
+        if (!s.exists() || s.data().aktif !== true) { await signOut(sgcAuth); throw new Error('Akun tidak terdaftar sebagai staf.'); }
+        location.reload();
+      } catch (e) { pesan.textContent = e.message; }
+    };
+  };
+  document.body ? tampil() : addEventListener('DOMContentLoaded', tampil);
+});
     window._sgcDB = _db;
     window._sgcFBReady = true;
     const btn = document.getElementById('btn-sync-firebase');
@@ -9197,16 +9306,36 @@ if (FB_CONFIGURED) {
    Sekarang saveCol() TIDAK melempar error ke pemanggilnya; ia menangkap
    error-nya sendiri dan mengembalikan status {colName, ok, error} supaya
    syncToFirebase() bisa melaporkan PER KOLEKSI, koleksi mana yang gagal. */
+/* [PERBAIKAN] Sync aman: hanya menimpa dokumen cloud yang belum diubah perangkat lain sejak terakhir dibaca. */
+const SGC_BASE_LS = 'sgc_sync_base_v1';
+let sgcBase = {}; try { sgcBase = JSON.parse(localStorage.getItem(SGC_BASE_LS) || '{}') || {}; } catch (e) {}
+function sgcBaseSimpan(){ try { localStorage.setItem(SGC_BASE_LS, JSON.stringify(sgcBase)); } catch (e) {} }
+function sgcSidik(o){
+  const s = JSON.stringify(o, (k, v) => v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort()) : v) || '';
+  let h = 5381; for (let i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0;
+  return h + ':' + s.length;
+}
 async function saveCol(colName, arr, idField) {
   if (!_db || !arr.length) return { colName, ok: true, skipped: true };
   try {
     const colRef = collection(_db, 'sasagu_produksi', 'data', colName);
-    const batch = writeBatch(_db);
+    const server = new Map((await getDocsFromServer(colRef)).docs.map(d => [d.id, sgcSidik(d.data())]));
+    const tulis = [], bentrok = [];
     arr.forEach(function(item, i) {
       const id = String(item[idField] || ('item_' + i)).replace(/[^a-zA-Z0-9_\-]/g, '_');
-      batch.set(doc(colRef, id), item);
+      const k = colName + '/' + id, lokal = sgcSidik(item), srv = server.get(id);
+      if (srv === lokal) { sgcBase[k] = lokal; return; }
+      if (srv === undefined ? sgcBase[k] !== undefined : sgcBase[k] !== srv) { bentrok.push(id); return; }
+      tulis.push([id, k, lokal, item]);
     });
-    await batch.commit();
+    for (let i = 0; i < tulis.length; i += 400) {
+      const batch = writeBatch(_db);
+      tulis.slice(i, i + 400).forEach(t => batch.set(doc(colRef, t[0]), t[3]));
+      await batch.commit();
+      tulis.slice(i, i + 400).forEach(t => { sgcBase[t[1]] = t[2]; });
+    }
+    sgcBaseSimpan();
+    if (bentrok.length) return { colName, ok: false, error: bentrok.length + ' data lebih baru/terhapus di cloud, TIDAK ditimpa (' + bentrok.slice(0, 5).join(', ') + ')' };
     return { colName, ok: true };
   } catch (e) {
     console.warn('[SASAGU] Gagal sync koleksi "' + colName + '":', e.message);
@@ -9227,12 +9356,40 @@ window.saveCol = saveCol;
    menimpa perubahan device lain yang belum sempat ditarik. ── */
 function _sgcDocId(v){ return String(v||'').replace(/[^a-zA-Z0-9_\-]/g,'_'); }
 
+/* Ambil master bahan LANGSUNG dari server (bukan cache) untuk cek kode ganda. */
+window.sgcGetBahanServer = async function(){
+  if (!_db) throw new Error('Firebase belum siap');
+  const snap = await Promise.race([
+    getDocsFromServer(collection(_db, 'sasagu_produksi', 'data', 'bahan')),
+    new Promise(function(_, gagal){ setTimeout(function(){ gagal(new Error('Server tidak merespons')); }, 10000); })
+  ]);
+  return snap.docs.map(function(d){ return d.data(); });
+};
+
+/* Cek server + kunci kode. true = boleh dipakai, false = sudah dipakai. */
+window.sgcKunciKode = async function(colName, idField, kode){
+  if (!_db) throw new Error('Firebase belum siap');
+  const snap = await getDocsFromServer(collection(_db, 'sasagu_produksi', 'data', colName));
+  const sama = function(v){ return String(v||'').trim().toUpperCase().replace(/\s+/g,'-').replace(/\//g,'-'); };
+  if (snap.docs.some(function(d){ return sama(d.data()[idField])===kode; })) return false;
+  let perangkat = localStorage.getItem('sgc_id_perangkat');
+  if (!perangkat) { perangkat = Date.now().toString(36)+Math.random().toString(36).slice(2,8); localStorage.setItem('sgc_id_perangkat', perangkat); }
+  const kunci = doc(_db, 'sku_registry', colName+'__'+encodeURIComponent(kode));
+  return await runTransaction(_db, async function(tx){
+    const k = await tx.get(kunci);
+    if (k.exists() && k.data().owner!==perangkat && Date.now()-(k.data().at||0) < 600000) return false;
+    tx.set(kunci, { sku:kode, owner:perangkat, at:Date.now() });
+    return true;
+  });
+};
+
 window._sgcSaveItem = async function(colName, item, idField){
   if (!_db) return { ok:false, skipped:true };
   const id = _sgcDocId(item && item[idField]);
   if (!id) return { ok:false, error:'ID/kode kosong' };
   try{
     await setDoc(doc(_db, 'sasagu_produksi', 'data', colName, id), item);
+    sgcBase[colName+'/'+id] = sgcSidik(item); sgcBaseSimpan();
     return { ok:true };
   }catch(e){
     console.warn('[SASAGU] Gagal simpan 1 item ke koleksi "'+colName+'":', e.message);
@@ -9246,6 +9403,7 @@ window._sgcDeleteItem = async function(colName, idValue){
   if (!id) return { ok:false, error:'ID/kode kosong' };
   try{
     await deleteDoc(doc(_db, 'sasagu_produksi', 'data', colName, id));
+    delete sgcBase[colName+'/'+id]; sgcBaseSimpan();
     return { ok:true };
   }catch(e){
     console.warn('[SASAGU] Gagal hapus 1 item di koleksi "'+colName+'":', e.message);
@@ -9327,7 +9485,10 @@ window._sgcReplaceCollection = async function(colName, arr, idField){
 async function loadCol(colName) {
   if (!_db) return [];
   const snap = await getDocs(collection(_db, 'sasagu_produksi', 'data', colName));
-  return snap.docs.map(d => d.data());
+  snap.docs.forEach(d => { sgcBase[colName+'/'+d.id] = sgcSidik(d.data()); }); sgcBaseSimpan();
+  let data = snap.docs.map(d => d.data());
+  if (colName === 'pembelian') data = [...new Map(data.map((x, i) => [x.id || i, x])).values()]; /* buang dobel lama ber-ID kode */
+  return data;
 }
 
 /* PERBAIKAN BUG: sebelumnya data Tahap 2/3/4/5/6 yang ditarik dari Firebase
@@ -9357,11 +9518,20 @@ window.syncToFirebase = async function() {
   const btn = document.getElementById('btn-sync-firebase');
   btn.disabled = true;
   btn.innerHTML = '<i class="ti ti-loader ti-spin"></i> Menyimpan...';
+  const tirai = document.createElement('div');
+  tirai.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(28,28,26,.7);color:#fff;display:flex;align-items:center;justify-content:center;font-size:14px';
+  tirai.textContent = '⏳ Menyinkronkan data, jangan tutup halaman...';
+  document.body.appendChild(tirai);
   try {
+    if (!navigator.onLine) throw new Error('Perangkat tidak terhubung internet.');
+    await Promise.race([
+      getDocFromServer(doc(_db, 'sasagu_produksi', 'data', 'pengaturan_biaya', 'main')),
+      new Promise((_, gagal) => setTimeout(() => gagal(new Error('Koneksi terlalu lambat. Sync dibatalkan.')), 8000))
+    ]);
     const results = await Promise.all([
       saveCol('bahan', window.bahanData || [], 'kode'),
       saveCol('resep', window.resepData || [], 'sku'),
-      saveCol('pembelian', window.pembelianData || [], 'kode'),
+      saveCol('pembelian', window.pembelianData || [], 'id'),
       saveCol('rencana', window.rencanaData || [], 'noDok'),
       saveCol('rencana_dihapus', window.rencanaDihapusData || [], 'noDok'),
       saveCol('pengaturan_penggunaan', window._pgCutoff!==undefined ? [{id:'main',cutoff:window._pgCutoff}] : [], 'id'),
@@ -9386,6 +9556,7 @@ window.syncToFirebase = async function() {
       saveCol('rak_master', window.SgcGudang ? window.SgcGudang.dataRak() : [], 'id'),
       saveCol('buka_segel', window.SgcGudang ? window.SgcGudang.dataBuka() : [], 'id'),
     ]);
+    tirai.remove();
     const gagal = results.filter(function(r){ return r && r.ok === false; });
     if (gagal.length) {
       // PERBAIKAN: dulu ini masuk ke blok catch generik. Sekarang saveCol() tidak
@@ -9394,7 +9565,7 @@ window.syncToFirebase = async function() {
       // tersembunyi di balik pesan umum yang mudah diabaikan.
       alert('Sebagian data GAGAL tersimpan ke Firebase: ' + gagal.map(function(r){ return r.colName; }).join(', ') +
 '.\nDetail error: ' + gagal.map(function(r){ return r.colName + ': ' + r.error; }).join(' | ') +
-'\nJANGAN refresh dulu sebelum ini berhasil, atau perubahan pada koleksi di atas akan tertimpa data lama dari Firebase. Pastikan Firestore Security Rules sudah diset ke: allow read, write: if true;');
+'\nData yang bentrok tidak ditimpa. Catat perubahan Anda, muat ulang halaman, lalu periksa data tersebut.');
 
       btn.innerHTML = '<i class="ti ti-alert-triangle"></i> Sebagian gagal';
       btn.style.background = '#C62828';
@@ -9411,7 +9582,8 @@ window.syncToFirebase = async function() {
       btn.style.background = '#1a73e8'; btn.disabled = false;
     }, 2500);
   } catch(e) {
-    alert('Gagal sync ke Firebase: ' + e.message + '\nPastikan Firestore Security Rules sudah diset ke: allow read, write: if true;');
+    tirai.remove();
+    alert('Gagal sync ke Firebase: ' + e.message);
     btn.innerHTML = '<i class="ti ti-cloud-upload"></i> Sync Firebase';
     btn.disabled = false;
   }
@@ -9850,7 +10022,9 @@ function executeImportBahan() {
     const { rows, colMap } = parsedBahanData;
     const logEl = document.getElementById('import-bahan-log');
     const statsEl = document.getElementById('import-bahan-stats');
-    const allBahan = getAllBahan();
+    const ganda = kodeGanda(rows.map(r => r[colMap.kode]));
+  if (ganda.length) { alert('Import DIBATALKAN, data lama tidak diubah.\nKode ganda di file: ' + ganda.join(', ')); return; }
+  const allBahan = getAllBahan();
 
     const jumlahLama = allBahan.length;
    const konfirmasi = confirm(
@@ -9872,7 +10046,7 @@ function executeImportBahan() {
     const posisiKode = {};
 
     rows.forEach((row, idx) => {
-        const kode = (row[colMap.kode] || '').trim();
+        const kode = formatKode(row[colMap.kode]);
         const nama = (row[colMap.nama] || '').trim();
         if (!kode) {
             logs.push(`<span class="log-warn">Baris ${idx + 2}: Kode kosong, dilewati.</span>`);
@@ -10005,7 +10179,15 @@ function executeImportResep() {
     const { rows, colMap } = parsedResepData;
     const logEl = document.getElementById('import-resep-log');
     const statsEl = document.getElementById('import-resep-stats');
-    const allResep = getAllResep();
+    const namaPerSku = {};
+  const bentrok = rows.filter(r => {
+    const s = formatKode(r[colMap.skuResep]), n = (r[colMap.namaResep] || '').trim().toLowerCase();
+    if (!s || !n) return false;
+    if (namaPerSku[s] && namaPerSku[s] !== n) return true;
+    namaPerSku[s] = n; return false;
+  }).map(r => formatKode(r[colMap.skuResep]));
+  if (bentrok.length) { alert('Import DIBATALKAN, data lama tidak diubah.\nSKU resep dipakai oleh nama berbeda: ' + [...new Set(bentrok)].join(', ')); return; }
+  const allResep = getAllResep();
 
     const jumlahLama = allResep.length;
     const konfirmasi = confirm(
@@ -10027,7 +10209,7 @@ function executeImportResep() {
     const grouped = {};
     const urutanSku = [];
     rows.forEach((row, idx) => {
-        const skuResep = (row[colMap.skuResep] || '').trim();
+        const skuResep = formatKode(row[colMap.skuResep]);
         const namaResep = (row[colMap.namaResep] || '').trim();
         if (!skuResep) {
             logs.push(`<span class="log-warn">Baris ${idx + 2}: SKU Resep kosong, dilewati.</span>`);
@@ -10038,7 +10220,7 @@ function executeImportResep() {
             grouped[skuResep] = { nama: namaResep, bahan: [] };
             urutanSku.push(skuResep);
         }
-        const skuBahan = (row[colMap.skuBahan] || '').trim();
+        const skuBahan = formatKode(row[colMap.skuBahan]);
         const jumlah = parseFloat(row[colMap.jumlah]) || 0;
         const satuan = (row[colMap.satuan] || 'gr').trim();
 
@@ -10220,7 +10402,7 @@ window.cancelImportResep     = cancelImportResep;
 <!-- Koneksi Firestore ke aplikasi POS (read-only, realtime) — modul terpisah,
      TIDAK menyentuh koneksi Firebase "sasagu-produksi" yang sudah ada. -->
 <script type="module">
-import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js';
+import { getApp } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js';
 import { getFirestore, collection, onSnapshot } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js';
 
 /* Config ini identik dengan yang dipakai POS-Rev.html (aplikasi POS) —
@@ -10244,8 +10426,7 @@ window.SgcPosSync.onUpdate = function(fn){ if(typeof fn==='function') window.Sgc
 function notifyPosListeners(){ window.SgcPosSync._listeners.forEach(function(fn){ try{ fn(); }catch(e){} }); }
 
 try {
-  const posApp = initializeApp(posFirebaseConfig, 'sasaguPosLink');
-  const posDb  = getFirestore(posApp);
+  const posDb  = getFirestore(getApp()); /* [PERBAIKAN] pakai koneksi utama agar ikut login */
   const posProdukCol = collection(posDb, 'produk');
   onSnapshot(posProdukCol, function(snap){
     window.SgcPosSync.ready = true;
@@ -10759,7 +10940,12 @@ window.SgcSkuSasagu.executeImport = function(){
   var rows = parsed.rows, colMap = parsed.colMap;
   var logEl = document.getElementById('import-produk-sasagu-log');
   var statsEl = document.getElementById('import-produk-sasagu-stats');
+  var ganda = kodeGanda(rows.map(function(r){ return r[colMap.sku]; }));
+  if(ganda.length){ alert('Import DIBATALKAN, data lama tidak diubah.\nSKU ganda di file: ' + ganda.join(', ')); return; }
   var jumlahLama = (window.SgcSkuSasagu.data || []).length;
+  var skuPos = {}; ((window.SgcPosSync||{}).produkPos||[]).forEach(function(p){ skuPos[sgcNormSKU(p.sku)] = 1; });
+  var asing = rows.map(function(r){ return sgcNormSKU(r[colMap.sku]); }).filter(function(s){ return !s || !skuPos[s]; });
+  if(!(window.SgcPosSync||{}).connected || asing.length){ alert('Import DIBATALKAN, data lama tidak diubah.\nSemua SKU harus sudah ada di POS. Belum terdaftar: ' + (asing.map(function(s){return s||'(kosong)';}).slice(0,20).join(', ') || 'POS belum tersambung')); return; }
 
   var konfirmasi = confirm(
 'PERINGATAN\n' +
@@ -10790,7 +10976,7 @@ window.SgcSkuSasagu.executeImport = function(){
       logs.push('<span class="log-warn">Baris ' + (idx+2) + ': Harga eceran kosong (wajib diisi), dilewati.</span>');
       skipCount++; return;
     }
-    var sku = (row[colMap.sku] || '').trim();
+    var sku = formatKode(row[colMap.sku]);
     var obj = {
       sku: sku, nama: nama,
       supplier: (row[colMap.supplier] || '').trim(),
@@ -12147,9 +12333,19 @@ if (document.readyState === 'loading') {
      — tidak initializeApp() lagi supaya tidak bentrok/duplikat instance
      Firebase App. -->
 <script type="module">
-  import { collection, addDoc, serverTimestamp } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js';
+  import { collection, addDoc, serverTimestamp, doc, setDoc } from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js';
 
   window.SgcT6 = window.SgcT6 || {};
+
+  /* [PERBAIKAN] HPP aktual -> POS (koleksi hpp_produk) */
+  async function sgcKirimHpp(record){
+    for(const it of (record.items||[])){
+      const h = window.sgcHppPcsUntuk && window.sgcHppPcsUntuk(it.batchKode, it.skuCode);
+      if(!h || !h.hppLengkap || !h.semuaBatchSelesai) continue;
+      const sku = window.sgcNormSKU(it.skuCode);
+      await setDoc(doc(window._sgcDB, 'hpp_produk', sku), { sku, hpp:h.hppPerPcs, batchKode:it.batchKode, noSPB:record.noSPB, updatedAt:new Date().toISOString() });
+    }
+  }
 
   window.SgcT6.notifyWMS = async function(record){
     // PENCEGAHAN DATA GANDA: kalau dokumen ini sudah pernah SUKSES terkirim
@@ -12206,6 +12402,7 @@ if (document.readyState === 'loading') {
       // ke-trigger kirim ulang otomatis (lihat pengecekan wmsSynced di atas)
       // dan supaya tombol "Kirim ke WMS" berganti jadi badge status.
       record.wmsSynced = true;
+      sgcKirimHpp(record).catch(function(e){ console.warn('[HPP] gagal dikirim ke POS:', e.message); });
       record.wmsSyncedAt = new Date().toISOString();
       try{ if(typeof t6Save==='function') t6Save(); }catch(e){}
       try{ if(typeof t6SyncItem==='function') t6SyncItem('pengiriman_t6', record, 'id'); }catch(e){}
@@ -13701,6 +13898,7 @@ function biayaRender(){var h=document.getElementById('biaya-isi');if(!h)return;v
    Rantai: item T6 -> batch T2/T3 (nomorInduk) -> rencana (hpp total) .
    HPP aktual per gram = HPP total rencana / total gram hasil bersih semua batch rencana itu.
    HPP standar per gram = HPP batch optimal / yield standar batch optimal. */
+window.sgcHppPcsUntuk = sgcHppPcsUntuk;
 function sgcHppPcsUntuk(batchKode,skuCode){
   try{
     var bl=(window.SgcT2&&window.SgcT2.batchList)||[];
