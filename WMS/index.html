@@ -59,10 +59,11 @@
 ===================================================================== -->
 <script type="module">
   import { initializeApp } from "https://www.gstatic.com/firebasejs/12.15.0/firebase-app.js";
+import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'https://www.gstatic.com/firebasejs/12.15.0/firebase-auth.js';
   import {
     getFirestore, doc, getDoc, setDoc, updateDoc, deleteDoc, addDoc,
     onSnapshot, collection, query, where, orderBy, limit,
-    runTransaction, serverTimestamp, writeBatch
+    runTransaction, serverTimestamp, writeBatch, getDocs
   } from "https://www.gstatic.com/firebasejs/12.15.0/firebase-firestore.js";
 
   const firebaseConfig = {
@@ -77,6 +78,32 @@
 
   const app = initializeApp(firebaseConfig);
   const db  = getFirestore(app);
+/* [PERBAIKAN] Login Firebase Authentication. Ubah menjadi true SETELAH akun dan koleksi 'staff' siap. */
+const SGC_WAJIB_LOGIN = false;
+const sgcAuth = getAuth(app);
+if (SGC_WAJIB_LOGIN) onAuthStateChanged(sgcAuth, async (u) => {
+  let boleh = false;
+  if (u) { try { const s = await getDoc(doc(db, 'staff', u.uid)); boleh = s.exists() && s.data().aktif === true; } catch (e) { console.warn(e); } }
+  if (boleh || document.getElementById('sgc-login')) return;
+  const tampil = () => {
+    const el = document.createElement('div'); el.id = 'sgc-login';
+    el.style.cssText = 'position:fixed;inset:0;z-index:2147483647;background:#14342b;display:flex;align-items:center;justify-content:center;padding:20px';
+    el.innerHTML = '<form style="background:#fff;color:#111;border-radius:12px;padding:22px;width:100%;max-width:320px;display:flex;flex-direction:column;gap:10px"><b>Login Staf SASAGU</b><input type="email" required placeholder="Email" style="padding:9px"><input type="password" required placeholder="Kata sandi" style="padding:9px"><button style="padding:10px">Masuk</button><small style="color:#B91C1C"></small></form>';
+    document.body.appendChild(el);
+    const [em, pw] = el.querySelectorAll('input'), pesan = el.querySelector('small');
+    el.querySelector('form').onsubmit = async (ev) => {
+      ev.preventDefault(); pesan.textContent = 'Memeriksa...';
+      try {
+        const c = await signInWithEmailAndPassword(sgcAuth, em.value.trim(), pw.value);
+        const s = await getDoc(doc(db, 'staff', c.user.uid));
+        if (!s.exists() || s.data().aktif !== true) { await signOut(sgcAuth); throw new Error('Akun tidak terdaftar sebagai staf.'); }
+        location.reload();
+      } catch (e) { pesan.textContent = e.message; }
+    };
+  };
+  document.body ? tampil() : addEventListener('DOMContentLoaded', tampil);
+});
+
 
   /* =====================================================================
      SKEMA FIRESTORE (kolom = collection, bukan 1 dokumen raksasa lagi)
@@ -808,9 +835,53 @@
   };
 
   // Batal (misal invoice dibatalkan sebelum barang diambil) -> lepas reservasi
-  window.wmsBatalOutbound = async function(outboundDocId, petugas, alasan){
+  /* [PERBAIKAN] Batal setelah picking: barang kembali ke rak, invoice POS jadi Batal, dicatat di logRekonsiliasi */
+window.wmsBatalPacked = async function(outboundDocId, petugas, alasan){
+  const outRef = doc(colOutbound, outboundDocId);
+  const awal = await getDoc(outRef);
+  if(!awal.exists()) throw new Error('Antrean outbound tidak ditemukan.');
+  const invoiceNo = String(awal.data().invoiceNo || '');
+  const q = await getDocs(query(colMovements, where('refId','==',outboundDocId)));
+  const keluar = q.docs.map(d=>d.data()).filter(m=>m.type==='outbound' && m.rakCode);
+  if(!invoiceNo || !keluar.length) throw new Error('Catatan picking tidak lengkap. Koreksi lewat opname.');
+  const bayar = await getDocs(query(collection(db,'pembayaran'), where('trxId','==',invoiceNo)));
+  const tagih = await getDocs(query(collection(db,'followup'), where('ref','==',invoiceNo)));
+  const sudahDibayar = bayar.docs.reduce((s,d)=>s+(Number(d.data().jumlah)||0),0);
+  await runTransaction(db, async (tx)=>{
+    const out = await tx.get(outRef), d = out.data();
+    if(!d || d.status!=='packed') throw new Error('Status pesanan sudah berubah.');
+    if(d.paketScan && Object.keys(d.paketScan).length) throw new Error('Sebagian paket sudah discan kurir. Proses lewat Retur.');
+    const trxRef = doc(db,'transaksi',invoiceNo), trx = await tx.get(trxRef);
+    if(!trx.exists() && !(await tx.get(doc(db,'titip_jual',invoiceNo))).exists()) throw new Error('Invoice belum ada di server POS.');
+    const total = {}; keluar.forEach(m=>{ total[m.sku]=(total[m.sku]||0)+Number(m.qty); });
+    const stok = {}; for(const sku of Object.keys(total)) stok[sku] = await tx.get(doc(colStock, sku));
+    const now = new Date().toISOString();
+    Object.keys(total).forEach(sku=>tx.set(doc(colStock, sku), { stokFisik:((stok[sku].exists()&&stok[sku].data().stokFisik)||0)+total[sku], updatedAt:now }, { merge:true }));
+    keluar.forEach(m=>{
+      tx.set(doc(colRackStock), { rakCode:m.rakCode, sku:m.sku, nama:m.nama, qty:Number(m.qty), batchCode:m.batchCode||'-', tglExpired:m.tglExpired||null, createdAt:now });
+      tx.set(doc(colMovements), { sku:m.sku, nama:m.nama, qty:Number(m.qty), type:'adjustment', source:'batal_packed', refId:outboundDocId, petugas, rakCode:m.rakCode, batchCode:m.batchCode||null, createdAt:now });
+    });
+    tx.update(outRef, { status:'batal', batalBy:petugas, alasanBatal:alasan||'-', processedAt:now });
+    if(!trx.exists()) return;
+    tx.update(trxRef, { status:'Batal', dibatalkan:true, dibatalkanOleh:petugas, dibatalkanAt:now, alasanBatal:alasan||'-', sudahDibayarSaatBatal:sudahDibayar });
+    tagih.forEach(f=>tx.update(f.ref, { status:'selesai', catatan:'Order Dibatalkan WMS - tidak perlu ditagih' }));
+    const logId = 'batal_'+invoiceNo;
+    tx.set(doc(db,'logRekonsiliasi',logId), { id:logId, jenis:'batal_wms', keterangan:'Order Dibatalkan WMS (setelah picking)', invoiceNo, alasan:alasan||'-', total:Number(trx.data().total)||0, sudahDibayar, oleh:petugas, waktu:now });
+  });
+};
+window.wmsBatalOutbound = async function(outboundDocId, petugas, alasan){
+    const outRef = doc(colOutbound, outboundDocId);
+    const awal = await getDoc(outRef);
+    if(!awal.exists()) throw new Error('Antrean outbound tidak ditemukan.');
+    const invoiceNo = String(awal.data().invoiceNo || '');
+    // Query tidak bisa dijalankan di dalam transaction, jadi ID-nya dicari dulu.
+    const bayarSnap = invoiceNo ? await getDocs(query(collection(db,'pembayaran'), where('trxId','==',invoiceNo))) : null;
+    const tagihSnap = invoiceNo ? await getDocs(query(collection(db,'followup'), where('ref','==',invoiceNo))) : null;
+    let sudahDibayar = 0;
+    if(bayarSnap) bayarSnap.forEach(d=>{ sudahDibayar += Number(d.data().jumlah)||0; });
+
     await runTransaction(db, async (tx)=>{
-      const outRef = doc(colOutbound, outboundDocId);
+      // ── SEMUA BACA dulu ──
       const outSnap = await tx.get(outRef);
       if(!outSnap.exists()) throw new Error('Antrean outbound tidak ditemukan.');
       const data = outSnap.data();
@@ -820,17 +891,51 @@
       const stockSnaps = [];
       for(const ref of stockRefs) stockSnaps.push(await tx.get(ref));
 
-      for(let i=0;i<data.items.length;i++){
-        const it = data.items[i];
+      let trxRef = null, trx = null;
+      const qtyPerProduk = {};
+      const prodSnaps = [];
+      if(invoiceNo){
+        trxRef = doc(db, 'transaksi', invoiceNo);
+        const trxSnap = await tx.get(trxRef);
+        if(trxSnap.exists()) trx = trxSnap.data();
+        else {
+          // Surat Jalan Konsinyasi tidak punya invoice; statusnya dipantau POS sendiri.
+          const sj = await tx.get(doc(db, 'titip_jual', invoiceNo));
+          if(!sj.exists()) throw new Error('Invoice '+invoiceNo+' belum ada di server POS. Buka POS sampai tersimpan ke cloud, lalu batalkan lagi.');
+        }
+      }
+      if(trx){
+        (trx.items||[]).forEach(it=>{ if(it.pid) qtyPerProduk[it.pid]=(qtyPerProduk[it.pid]||0)+(Number(it.qty)||0); });
+        for(const pid of Object.keys(qtyPerProduk)) prodSnaps.push(await tx.get(doc(colProduk, pid)));
+      }
+
+      // ── BARU MENULIS (semua berhasil atau semua batal) ──
+      const now = new Date().toISOString();
+      data.items.forEach((it,i)=>{
         const cur = stockSnaps[i].exists() ? stockSnaps[i].data() : { stokFisik:0, stokReserved:0 };
         tx.set(stockRefs[i], {
           sku: it.sku, nama: it.nama,
           stokFisik: cur.stokFisik||0,
           stokReserved: Math.max(0,(cur.stokReserved||0) - Number(it.qty)),
-          updatedAt: new Date().toISOString()
+          updatedAt: now
         }, { merge:true });
-      }
-      tx.update(outRef, { status:'batal', batalBy:petugas, alasanBatal:alasan||'-', processedAt: new Date().toISOString() });
+      });
+      tx.update(outRef, { status:'batal', batalBy:petugas, alasanBatal:alasan||'-', processedAt: now });
+
+      if(!trx) return;
+      tx.update(trxRef, { status:'Batal', dibatalkan:true, dibatalkanOleh:petugas, dibatalkanAt:now, alasanBatal:alasan||'-', sudahDibayarSaatBatal:sudahDibayar });
+      // Lepas hanya reservasi milik invoice ini; pesanan lain tetap tercatat.
+      prodSnaps.forEach(snap=>{
+        if(!snap.exists()) return;
+        tx.update(snap.ref, { stokReserved: Math.max(0,(Number(snap.data().stokReserved)||0) - qtyPerProduk[snap.id]) });
+      });
+      if(tagihSnap) tagihSnap.forEach(d=>tx.update(d.ref, { status:'selesai', catatan:'Order Dibatalkan WMS - tidak perlu ditagih' }));
+      const logId = 'batal_'+invoiceNo;
+      tx.set(doc(db, 'logRekonsiliasi', logId), {
+        id:logId, jenis:'batal_wms', keterangan:'Order Dibatalkan WMS', invoiceNo,
+        alasan:alasan||'-', total:Number(trx.total)||0, sudahDibayar,
+        items:data.items, oleh:petugas, waktu:now
+      });
     });
   };
 
@@ -888,7 +993,7 @@
         else { tx.update(rsRefs[i], { qty: sisaQty }); }
 
         const movRef = doc(colMovements);
-        tx.set(movRef, { sku:a.sku, nama:a.nama, qty:a.qty, type:'outbound', source:'pos-fifo', refId:outboundDocId, petugas, rakCode:a.rakCode, batchCode:a.batchCode||null, createdAt: new Date().toISOString() });
+        tx.set(movRef, { sku:a.sku, nama:a.nama, qty:a.qty, type:'outbound', source:'pos-fifo', refId:outboundDocId, petugas, rakCode:a.rakCode, batchCode:a.batchCode||null, tglExpired:(rsSnaps[i].data().tglExpired||null), createdAt: new Date().toISOString() });
       }
 
       // 4. Kurangi stokFisik & stokReserved agregat per SKU (jumlah semua alokasi SKU tsb)
@@ -2503,6 +2608,7 @@ function renderOutboundList(){
         '<div class="qi-meta">Kasir: '+(o.kasir||'-')+' • '+packingBadge(o)+' • '+statusLabelTxt+(resolveCustomer(o)?'':' • <span style="color:#FFB547">penerima belum terkirim dari POS</span>')+'</div></div>'+
         '<div style="display:flex;gap:6px;flex-wrap:wrap">'+
         (sudahLabel ? '<button class="btn sm" onclick=\'cetakLabelOutbound('+esc(o.id)+')\'>🖨️ Cetak Ulang Label</button>' : '')+
+        '<button class="btn danger sm" onclick=\'prosesBatalPacked('+esc(o.id)+')\'>Batal</button>'+
         '<button class="btn primary sm" onclick=\'lanjutkanOutboundPacked('+esc(o.id)+')\'>'+(sudahLabel?'✏️ Edit Label Resi':'🏷️ Buat Label Resi')+' →</button></div></div>'+
         '<div class="qi-items">'+itemsHtml+'</div></div>';
     }).join('');
@@ -2521,6 +2627,14 @@ function lanjutkanOutboundPacked(id){
   // data sebelumnya (lihat mulaiLabelResi) supaya bisa dikoreksi/dibuat
   // ulang sebelum diserahkan ke kurir.
   mulaiLabelResi(order);
+}
+function prosesBatalPacked(id){
+  var alasan = prompt('Alasan pembatalan?','Invoice dibatalkan customer');
+  if(alasan===null) return;
+  if(!confirm('Pastikan barang SUDAH dikembalikan ke rak asal. Lanjutkan?')) return;
+  window.wmsBatalPacked(id, currentSession.nama, alasan).then(function(){
+    toast('Order dibatalkan, stok kembali ke rak');
+  }).catch(function(err){ toast('Gagal: '+err.message,'err'); });
 }
 function prosesBatalOutbound(id){
   var alasan = prompt('Alasan pembatalan?','Invoice dibatalkan customer');
